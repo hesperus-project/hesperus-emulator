@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-default-members = ["crates/novem-core", "crates/novem-firmware", "crates/novem-s9", "crates/novem-cli"]
+default-members = ["crates/hesperus-core", "crates/hesperus-firmware", "crates/hesperus-s9", "crates/hesperus-cli"]
 
 [workspace.package]
 version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
-authors = ["Novem contributors"]
-repository = "https://github.com/FilipNone/hesperus-novem"
+authors = ["Hesperus contributors"]
+repository = "https://github.com/hesperus-project/hesperus-emulator"
 publish = false
 
 [workspace.dependencies]
-novem-core = { path = "crates/novem-core" }
-novem-firmware = { path = "crates/novem-firmware" }
-novem-s9 = { path = "crates/novem-s9" }
+hesperus-core = { path = "crates/hesperus-core" }
+hesperus-firmware = { path = "crates/hesperus-firmware" }
+hesperus-s9 = { path = "crates/hesperus-s9" }
 
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -43,7 +43,7 @@ thiserror = "2.0.21"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [workspace.lints.rust]
-# Only novem-core opts out, module by module, for direct RAM access.
+# Only hesperus-core opts out, module by module, for direct RAM access.
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 unused_qualifications = "warn"
@@ -62,9 +62,9 @@ codegen-units = 1
 opt-level = 2
 
 # The GUI cuts its body photos out pixel by pixel at start-up.
-[profile.dev.package.novem-gui]
+[profile.dev.package.hesperus-gui]
 opt-level = 2
 
 # Installing a body update decrypts and hashes about 170 MB twice.
-[profile.dev.package.novem-firmware]
+[profile.dev.package.hesperus-firmware]
 opt-level = 2

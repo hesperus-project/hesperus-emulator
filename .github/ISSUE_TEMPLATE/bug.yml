@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Hesperus Novem doesn't work
+description: Something in Hesperus Emulator doesn't work
 body:
   - type: markdown
     attributes:

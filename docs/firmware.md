@@ -2,7 +2,7 @@
 
 ## Body firmware (UPD)
 
-`crates/novem-firmware/src/upd.rs` parses the container Panasonic ships as a `.bin` file. The layout below is verified against the DC-S9 v2.1 image: the outer CRC-32, the signature and all 51 non-empty partition digests check out.
+`crates/hesperus-firmware/src/upd.rs` parses the container Panasonic ships as a `.bin` file. The layout below is verified against the DC-S9 v2.1 image: the outer CRC-32, the signature and all 51 non-empty partition digests check out.
 
 ### Container
 
@@ -43,7 +43,7 @@ The first entry is named `boot` and carries the container geometry instead of a 
 
 ### Encryption
 
-Type 3 payloads are AES-128-CBC with a **five-round** key schedule and the entry's IV. `crates/novem-firmware/src/aes.rs` implements AES-128 with a configurable round count, and `update.rs` uses five rounds.
+Type 3 payloads are AES-128-CBC with a **five-round** key schedule and the entry's IV. `crates/hesperus-firmware/src/aes.rs` implements AES-128 with a configurable round count, and `update.rs` uses five rounds.
 
 The key is not in the update file and is not derived from anything in it. It lives in the camera's own flash, so every body of this model shares it. Keep it in `private/keys/` and pass it in a key file; it must never be in the repository, in a test or in a log.
 
@@ -57,11 +57,11 @@ Every integer is little-endian, which is what the camera's verifier expects:
 - `r` and `s` are the two 32-byte halves of the signature, little-endian,
 - the public key is 64 bytes of `X || Y`, each half little-endian.
 
-`crates/novem-firmware/src/p256.rs` verifies and signs with those conventions, deriving `k` with RFC 6979 so a key and a digest always give the same signature. It has no dependencies beyond SHA-256.
+`crates/hesperus-firmware/src/p256.rs` verifies and signs with those conventions, deriving `k` with RFC 6979 so a key and a digest always give the same signature. It has no dependencies beyond SHA-256.
 
 ### The update path
 
-`crates/novem-firmware/src/update.rs` does what the camera's updater does, in the same order:
+`crates/hesperus-firmware/src/update.rs` does what the camera's updater does, in the same order:
 
 1. the outer CRC-32,
 2. the signature over the signed range,
@@ -73,7 +73,7 @@ Nothing is written until every partition has passed, so a rejected image leaves 
 
 The download is a ZIP holding one `.bin`, named for the version: `S9___V21.zip` holds `S9___V21.bin` for version 2.1. Panasonic's procedure has you unzip it, copy the `.bin` to the root of a card formatted in the camera, then choose MENU > Setup > Firmware Version > Firmware Update. The camera won't offer the update with two or more firmware files on the card. When it's done, it turns itself off and on again ([Panasonic, procedure for update](https://av.jpn.support.panasonic.com/support/global/cs/dsc/download/ff/step1.html)).
 
-`crates/novem-firmware/src/package.rs` reads the ZIP or a bare file and returns the firmware inside, recognised by its magic rather than its name, so a renamed file or a macOS `__MACOSX` entry doesn't fool it. `crates/novem-s9/src/install.rs` picks the update whose model ID is `MC8259`, refuses other models and lens files with a message that names them, and installs it into a fresh 256 MiB flash image filled with `0xFF`, the size `novem fw apply` creates.
+`crates/hesperus-firmware/src/package.rs` reads the ZIP or a bare file and returns the firmware inside, recognised by its magic rather than its name, so a renamed file or a macOS `__MACOSX` entry doesn't fool it. `crates/hesperus-s9/src/install.rs` picks the update whose model ID is `MC8259`, refuses other models and lens files with a message that names them, and installs it into a fresh 256 MiB flash image filled with `0xFF`, the size `hesperus fw apply` creates.
 
 ### The update in the camera
 
@@ -85,7 +85,7 @@ Traced in the emulator with firmware 2.1:
 - It then writes everything itself. `loader1` goes to the four raw blocks, a new MBR puts partition 0 at sector `0x100` and partition 1 at `0x78000`, and the rest goes through the FTL. Settings partitions (`eep_*`, `history`, `lens_hist`, `wifi_info`, `menu_save`) are merged with what the camera holds rather than replaced, and `lut_data`, which the camera builds at run time, is left as it is.
 - It ends with a chip reset with reason `{0x100, 0, 0, 0}` through stage 0's `0x10F93C8A0`, so the camera starts again without turning off.
 
-Only 2.1 can be downloaded, and the camera won't install the version it runs, so the emulator tests the update by lowering the installed version in a copy of the flash first (`novem fw version --set`). The file and its checks stay as they are. `crates/novem-s9/tests/firmware_update.rs` boots that copy with the file on a card, goes through the first-start prompts and the menu like a user, and waits for the camera to write 2.10 back. Every partition except the ones it merges or leaves alone then matches a fresh `novem fw apply`, and the result boots. Each run takes about two minutes, a minute of it the update itself.
+Only 2.1 can be downloaded, and the camera won't install the version it runs, so the emulator tests the update by lowering the installed version in a copy of the flash first (`hesperus fw version --set`). The file and its checks stay as they are. `crates/hesperus-s9/tests/firmware_update.rs` boots that copy with the file on a card, goes through the first-start prompts and the menu like a user, and waits for the camera to write 2.10 back. Every partition except the ones it merges or leaves alone then matches a fresh `hesperus fw apply`, and the result boots. Each run takes about two minutes, a minute of it the update itself.
 
 ### What's in an S9 image
 
@@ -100,32 +100,32 @@ Only 2.1 can be downloaded, and the camera won't install the version it runs, so
 
 L-mount lens firmware starts with `LENS-UPDATE-FILE-SOF:` and has a `LENS-UPDATE-FILE-EOH:` marker at the end of the header. Panasonic, Sigma, Leica and Samyang use the same container. Unlike body firmware it is plaintext ARM Cortex-M Thumb code, loaded at `0x08000000`. That makes the lens side the easiest part of the system to emulate for real, once the body-lens protocol is captured.
 
-`crates/novem-firmware/src/plf.rs` only finds the two markers so far. The header fields still need mapping.
+`crates/hesperus-firmware/src/plf.rs` only finds the two markers so far. The header fields still need mapping.
 
 ## Tools
 
 ```sh
-novem fw info <file> [--entropy] [--json]
-novem fw extract <file> --partition boot --partition loader1
-novem fw decrypt <file> --out <dir> --key-file <path>
-novem fw apply <file> --flash <path> --key-file <path> --pubkey <path> [--dry-run]
-novem fw version <flash> [--set 2.0]
-novem run --camera --flash <flash> --card <dir> ... --save-flash <out.bin>
-novem probe <file> --offset 0x80000 --length 0x100000
+hesperus fw info <file> [--entropy] [--json]
+hesperus fw extract <file> --partition boot --partition loader1
+hesperus fw decrypt <file> --out <dir> --key-file <path>
+hesperus fw apply <file> --flash <path> --key-file <path> --pubkey <path> [--dry-run]
+hesperus fw version <flash> [--set 2.0]
+hesperus run --camera --flash <flash> --card <dir> ... --save-flash <out.bin>
+hesperus probe <file> --offset 0x80000 --length 0x100000
 ```
 
-`novem fw info` prints the destination address, the type, the IV and the digest state of every partition, and reports the outer CRC and any layout problem. `--entropy` adds a per-partition entropy figure.
+`hesperus fw info` prints the destination address, the type, the IV and the digest state of every partition, and reports the outer CRC and any layout problem. `--entropy` adds a per-partition entropy figure.
 
-`novem fw decrypt` writes every partition's plaintext as `<index>_<name>_<size>.bin` plus a `manifest.json` with the SHA-256 of each file. It refuses an image with encrypted partitions unless it is given a key.
+`hesperus fw decrypt` writes every partition's plaintext as `<index>_<name>_<size>.bin` plus a `manifest.json` with the SHA-256 of each file. It refuses an image with encrypted partitions unless it is given a key.
 
-`novem fw apply` verifies an update and writes it into a raw flash image, creating the file at 256 MiB filled with `0xFF` if it does not exist. `--dry-run` runs every check and prints the report without touching the file. The signature check needs `--pubkey`; `--no-verify-signature` skips it and leaves the per-partition digests in place.
+`hesperus fw apply` verifies an update and writes it into a raw flash image, creating the file at 256 MiB filled with `0xFF` if it does not exist. `--dry-run` runs every check and prints the report without touching the file. The signature check needs `--pubkey`; `--no-verify-signature` skips it and leaves the per-partition digests in place.
 
-`novem fw version` prints the version an installed flash image reports, and `--set` changes it in place. `novem run --save-flash` writes the emulated flash chip out after a run as an installed flash image, with everything the camera wrote, laid out by the MBR the camera left. It can be compared with `novem fw apply`'s output or booted again.
+`hesperus fw version` prints the version an installed flash image reports, and `--set` changes it in place. `hesperus run --save-flash` writes the emulated flash chip out after a run as an installed flash image, with everything the camera wrote, laid out by the MBR the camera left. It can be compared with `hesperus fw apply`'s output or booted again.
 
 The update test needs `private/camera/flash.bin` and the same version's file in `private/firmware/body`:
 
 ```sh
-cargo test -p novem-s9 --release --test firmware_update -- --ignored --nocapture
+cargo test -p hesperus-s9 --release --test firmware_update -- --ignored --nocapture
 ```
 
 It works on copies and leaves its screens in `target/firmware-update`.

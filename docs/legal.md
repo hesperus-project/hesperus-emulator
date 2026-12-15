@@ -4,7 +4,7 @@ This is a summary of project policy, not legal advice.
 
 ## Licence
 
-Hesperus Novem is GPL-3.0-or-later. Every dependency must have a licence that can be combined with GPLv3; `cargo deny check licenses` enforces the allow-list in `deny.toml`.
+Hesperus Emulator is GPL-3.0-or-later. Every dependency must have a licence that can be combined with GPLv3; `cargo deny check licenses` enforces the allow-list in `deny.toml`.
 
 GPL-2.0-only code can't be combined with GPLv3. That rules out copying from or linking QEMU, Unicorn, and the GPL-2.0-only parts of MAME. You can read them to understand a general technique, but write our version from scratch and don't copy code or structure.
 
@@ -28,8 +28,8 @@ When a fact comes from a third-party project, credit it in `docs/hardware.md` an
 
 ## Firmware and users
 
-Users supply their own firmware from their own camera or from Panasonic's update downloads. Hesperus Novem doesn't download firmware, and nobody should share firmware in project channels.
+Users supply their own firmware from their own camera or from Panasonic's update downloads. Hesperus Emulator doesn't download firmware, and nobody should share firmware in project channels.
 
 ## Trademarks
 
-LUMIX and Panasonic are trademarks of Panasonic Holdings Corporation. Hesperus Novem uses them only to say which camera it emulates.
+LUMIX and Panasonic are trademarks of Panasonic Holdings Corporation. Hesperus Emulator uses them only to say which camera it emulates.

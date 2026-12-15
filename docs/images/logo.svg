@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
   <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-  <!-- Copyright (C) 2026 Novem contributors -->
-  <title id="title">Hesperus Novem: the evening star seen through a nine-blade aperture</title>
+  <!-- Copyright (C) 2026 Hesperus contributors -->
+  <title id="title">Hesperus Emulator: the evening star seen through a nine-blade aperture</title>
   <defs>
     <linearGradient id="sky" x1="0" y1="78.0" x2="0" y2="178.0" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#0b1633"/>

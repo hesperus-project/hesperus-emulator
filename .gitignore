@@ -16,7 +16,7 @@
 # Emulator runtime output
 /out/
 /sd-card/
-*.novem-state
+*.hesperus-state
 
 # Editors and OS
 .idea/

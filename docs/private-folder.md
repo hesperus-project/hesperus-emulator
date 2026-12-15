@@ -5,11 +5,11 @@
 Create the layout and check what's there:
 
 ```sh
-cargo run -p novem-cli -- private --init
-cargo run -p novem-cli -- private
+cargo run -p hesperus-cli -- private --init
+cargo run -p hesperus-cli -- private
 ```
 
-`novem private` lists every item, marks the ones it finds, and reads the model ID out of any UPD files. The list comes from `crates/novem-s9/src/private.rs`.
+`hesperus private` lists every item, marks the ones it finds, and reads the model ID out of any UPD files. The list comes from `crates/hesperus-s9/src/private.rs`.
 
 ## Layout
 
@@ -33,16 +33,16 @@ cargo run -p novem-cli -- private
 | `photos/` | low | Panasonic's product photos of the black S9, for the GUI (see below) |
 | `manuals/` | low | Owner's manual and, if you have one, the service manual |
 | `keys/` | | Any keys recovered later |
-| `extracted/` | | Output of `novem fw extract` |
+| `extracted/` | | Output of `hesperus fw extract` |
 | `camera/` | | Written by the GUI: the installed flash, the SD card and a note of which folder is the card |
 
 Subfolders are fine; the scan is recursive. Add a `README.md` in any folder for your own notes; the scan ignores it.
 
-Outside a checkout, the GUI uses `~/.local/share/hesperus-novem` on Linux (or `$XDG_DATA_HOME/hesperus-novem`), `~/Library/Application Support/Hesperus Novem` on macOS and `%APPDATA%\Hesperus Novem` on Windows, with the same layout.
+Outside a checkout, the GUI uses `~/.local/share/hesperus-emulator` on Linux (or `$XDG_DATA_HOME/hesperus-emulator`), `~/Library/Application Support/Hesperus Emulator` on macOS and `%APPDATA%\Hesperus Emulator` on Windows, with the same layout. A folder left from the Hesperus Novem name is moved there on the first start.
 
 ## Keys
 
-`novem fw decrypt` and `novem fw apply` read key material from plain hex text files, never from the repository and never from a command line, so a key cannot end up in a shell history or a log. Whitespace and newlines are ignored.
+`hesperus fw decrypt` and `hesperus fw apply` read key material from plain hex text files, never from the repository and never from a command line, so a key cannot end up in a shell history or a log. Whitespace and newlines are ignored.
 
 | File | Length | Used by |
 | --- | --- | --- |
@@ -63,13 +63,13 @@ The GUI draws the camera from three of Panasonic's product photos of the black S
 | `top.png` | Top, lens mount up | 2000 x 2000 |
 | `rear-open.png` | Rear, monitor swung out to the left | 1500 x 540 |
 
-The GUI's measurements fit these exact images, so it checks the sizes and falls back to a plain drawing if a file is missing or different. It finds `private/` by walking up from the working directory; set `NOVEM_PRIVATE` to use another folder. The photos are Panasonic's copyright and never go in the repository.
+The GUI's measurements fit these exact images, so it checks the sizes and falls back to a plain drawing if a file is missing or different. It finds `private/` by walking up from the working directory; set `HESPERUS_PRIVATE` to use another folder. The photos are Panasonic's copyright and never go in the repository.
 
 ## GUI firmware
 
-With no firmware anywhere, the GUI covers the camera with an install card. Drop Panasonic's ZIP on it, or pick it with Choose file. The GUI unpacks it, finds the DC-S9 update by its header, runs the same checks as `novem fw apply` and writes a 256 MiB flash image to `private/camera/flash.bin`, with `firmware.json` beside it saying which version went in. It then boots that image. If the decryption key isn't in `private/keys/` yet, the card asks for it, with a row for each key that turns green once found. Choose key files accepts several files at once, and a file holding only the signature key is kept while the card waits for the decryption key. Remove firmware in the side panel deletes both files and brings the card back.
+With no firmware anywhere, the GUI covers the camera with an install card. Drop Panasonic's ZIP on it, or pick it with Choose file. The GUI unpacks it, finds the DC-S9 update by its header, runs the same checks as `hesperus fw apply` and writes a 256 MiB flash image to `private/camera/flash.bin`, with `firmware.json` beside it saying which version went in. It then boots that image. If the decryption key isn't in `private/keys/` yet, the card asks for it, with a row for each key that turns green once found. Choose key files accepts several files at once, and a file holding only the signature key is kept while the card waits for the decryption key. Remove firmware in the side panel deletes both files and brings the card back.
 
-The GUI boots whatever it finds, in this order: `--program`, then `--flash`, then `private/camera/flash.bin`, then `private/dumps/flash/*.bin`, then a `program` partition in `private/extracted/`. So an install, a flash dump or the output of `novem fw extract` is enough to boot the window with no arguments.
+The GUI boots whatever it finds, in this order: `--program`, then `--flash`, then `private/camera/flash.bin`, then `private/dumps/flash/*.bin`, then a `program` partition in `private/extracted/`. So an install, a flash dump or the output of `hesperus fw extract` is enough to boot the window with no arguments.
 
 A file passed with `--flash` is read as a full flash image first, with the `program` partition at its flash address. If no boot table is there it is read again as a standalone `program` partition, because a dump read off the board often starts at the partition rather than at address 0. `--flash-base` gives the address of the file's first byte when you know it.
 

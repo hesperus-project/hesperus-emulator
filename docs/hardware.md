@@ -1,6 +1,6 @@
 # DC-S9 hardware
 
-Status of each block. `novem hw` prints the same list from `crates/novem-s9/src/spec.rs`; keep the two in step.
+Status of each block. `hesperus hw` prints the same list from `crates/hesperus-s9/src/spec.rs`; keep the two in step.
 
 Confidence levels: **official** means Panasonic documentation says so; **firmware** means the S9's own firmware or its service console says so (device trees, kernel configuration, driver and module names, console output) and it still needs checking on the board; **reported** means reviews, teardowns or third-party firmware research say so and it still needs checking on hardware; **unknown** means nobody has published it.
 
@@ -52,7 +52,7 @@ The firmware's key and dial names are shared with other bodies (they include gri
 
 ## Monitor hinges
 
-The monitor swings out to the left on a vertical hinge at the body's edge, from 0° (closed) to 180° (flat beside the body), where it clicks into place. A second, horizontal hinge turns it through 270°: 180° one way, which takes it from facing the body to facing out when closed, or to facing the subject when swung out, and 90° the other way. Swung out, the turn clicks in where the screen faces the user, between the 180° and the 90°. It can only turn once it has swung out at least 90°, and it can only swing back in while it lies flat, facing out or facing the body. `crates/novem-s9/src/monitor.rs` models this.
+The monitor swings out to the left on a vertical hinge at the body's edge, from 0° (closed) to 180° (flat beside the body), where it clicks into place. A second, horizontal hinge turns it through 270°: 180° one way, which takes it from facing the body to facing out when closed, or to facing the subject when swung out, and 90° the other way. Swung out, the turn clicks in where the screen faces the user, between the 180° and the 90°. It can only turn once it has swung out at least 90°, and it can only swing back in while it lies flat, facing out or facing the body. `crates/hesperus-s9/src/monitor.rs` models this.
 
 Panasonic's spec sheet only says "free-angle". The angles, the two clicks and the 90° rule come from the camera's owner and still need measuring. Which way the 180° turn goes is not confirmed either; the model tilts the screen to face up on the way to facing the subject.
 
@@ -363,7 +363,7 @@ The S9 firmware's UPD header carries the platform code `MC8259` and has 55 parti
 
 ### Bringing the kernel up
 
-The device tree in the `program` partition leaves `bootargs` without a console, so the kernel prints nothing. The line the emulator patches in is `novem_s9::boot::BRINGUP_CMDLINE`, and every part of it comes from the image itself or from what the kernel prints while it runs:
+The device tree in the `program` partition leaves `bootargs` without a console, so the kernel prints nothing. The line the emulator patches in is `hesperus_s9::boot::BRINGUP_CMDLINE`, and every part of it comes from the image itself or from what the kernel prints while it runs:
 
 - `console=ttyUSI0 earlycon=mlb_usio,0xe700010` — the node the device tree calls `e700010.usio_uart`, which the kernel probes as `ttyUSI0` at MMIO `0xe700010`.
 - `root=/dev/mtdblock0` with `slram=slram0,0x4012A0000,+0x00400000,slram1,0x4016A0000,+0x02060000` — the two RAM disks the root filesystem is built from, at the addresses the kernel's `slram` driver is given.
