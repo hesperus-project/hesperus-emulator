@@ -1,0 +1,110 @@
+name: Release
+
+# A v* tag builds the packages and attaches them to its GitHub release.
+# Running it by hand on a branch only builds them, as workflow artifacts.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 24.04 rather than ubuntu-latest, so the binaries need glibc 2.39, not 2.43.
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: macos-latest
+            platform: macos-universal
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(cargo pkgid -p hesperus-gui | sed 's/.*[#@]//')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match version $version in Cargo.toml"
+            exit 1
+          fi
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --release --locked -p hesperus-gui -p hesperus-cli
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        env:
+          # Link the C runtime in, so the programs run without the VC++ redistributable.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p hesperus-gui -p hesperus-cli
+      - name: Build (macOS, Apple silicon and Intel)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p hesperus-gui -p hesperus-cli --target "$target"
+          done
+          mkdir -p target/universal
+          for program in hesperus hesperus-gui; do
+            lipo -create -output "target/universal/$program" \
+              "target/aarch64-apple-darwin/release/$program" \
+              "target/x86_64-apple-darwin/release/$program"
+          done
+
+      - name: Package
+        run: packaging/package.sh "${{ matrix.platform }}" "${{ runner.os == 'macOS' && 'target/universal' || 'target/release' }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/hesperus-emulator-*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach the packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum hesperus-emulator-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "Packages for Windows, Linux and macOS are attached."
+          gh release upload "$TAG" hesperus-emulator-* SHA256SUMS.txt --clobber

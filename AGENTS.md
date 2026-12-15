@@ -43,3 +43,4 @@ cargo test -p hesperus-gui --release -- --ignored install_snapshots   # install 
 - `crates/hesperus-s9`: everything S9-specific, including the private folder layout (`src/private.rs`).
 - `crates/hesperus-cli`, `crates/hesperus-gui`: frontends. Keep emulation logic out of them.
 - `crates/hesperus-gui/src/camera/geom.rs`: every position on the body, measured on Panasonic's product photos. The photos themselves stay in `private/photos`.
+- `packaging/` and `.github/workflows/release.yml`: release packages for Windows, Linux and macOS. Pushing a `v*` tag that matches the version in `Cargo.toml` builds them and attaches them to the GitHub release. `packaging/about.toml` must accept the same licences as `deny.toml`.

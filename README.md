@@ -50,7 +50,29 @@ The [roadmap](docs/roadmap.md) runs from here to a camera that takes a photo and
 
 ## Installation
 
-There are no prebuilt binaries yet, so you build from source. You need [Rust](https://rustup.rs). rustup installs the pinned toolchain on the first build. On Linux the GUI also needs the X11/Wayland and OpenGL development libraries. On Debian or Ubuntu:
+### Download
+
+Download the package for your system and unpack it. `hesperus-gui` is the camera (`Hesperus Emulator.app` on macOS) and `hesperus` is the command-line tool; [Usage](#usage) shows how to give them the firmware.
+
+| System | Package |
+| --- | --- |
+| Windows 10 or 11, x86-64 | [hesperus-emulator-windows-x86_64.zip](https://github.com/hesperus-project/hesperus-emulator/releases/latest/download/hesperus-emulator-windows-x86_64.zip) |
+| macOS 11 or later, Apple silicon or Intel | [hesperus-emulator-macos-universal.zip](https://github.com/hesperus-project/hesperus-emulator/releases/latest/download/hesperus-emulator-macos-universal.zip) |
+| Linux x86-64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40 and newer) | [hesperus-emulator-linux-x86_64.tar.gz](https://github.com/hesperus-project/hesperus-emulator/releases/latest/download/hesperus-emulator-linux-x86_64.tar.gz) |
+
+Checksums and older versions are on the [releases page](https://github.com/hesperus-project/hesperus-emulator/releases).
+
+The packages aren't signed, so the first start needs a confirmation:
+
+- Windows: SmartScreen says it protected your PC. Click More info, then Run anyway.
+- macOS: the app is blocked the first time. Open System Settings > Privacy & Security and click Open Anyway, or run `xattr -dr com.apple.quarantine "Hesperus Emulator.app"`.
+- Linux: the GUI needs X11 or Wayland and Vulkan or OpenGL drivers, which any desktop install has.
+
+The packaged GUI keeps the firmware it installs, the keys and the camera's flash in your user data folder: `~/.local/share/hesperus-emulator` on Linux, `~/Library/Application Support/Hesperus Emulator` on macOS and `%APPDATA%\Hesperus Emulator` on Windows. Set `HESPERUS_PRIVATE` to use another folder.
+
+### Build from source
+
+You need [Rust](https://rustup.rs). rustup installs the pinned toolchain on the first build. On Linux the GUI also needs the X11/Wayland and OpenGL development libraries. On Debian or Ubuntu:
 
 ```sh
 sudo apt install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
@@ -71,6 +93,8 @@ To install both programs on your `PATH`:
 cargo install --locked --path crates/hesperus-gui
 cargo install --locked --path crates/hesperus-cli
 ```
+
+### Usage
 
 Firmware images, flash dumps, keys, datasheets and captures go in `private/`, which git ignores. [docs/private-folder.md](docs/private-folder.md) lists what goes where.
 
@@ -133,6 +157,7 @@ The [roadmap](docs/roadmap.md) lists the open work. Readable photos of the S9's 
 | `crates/hesperus-s9` | The DC-S9: spec, controls, GIC, UARTs, boot loading, machine wiring, private folder inventory |
 | `crates/hesperus-cli` | The `hesperus` command-line tool |
 | `crates/hesperus-gui` | The `hesperus-gui` desktop frontend |
+| `packaging/` | The release packages: the script, the macOS app bundle and the third-party licence list. A `v*` tag builds them |
 | `docs/` | [Architecture](docs/architecture.md), hardware and firmware notes, roadmap, legal rules |
 
 ## Licence

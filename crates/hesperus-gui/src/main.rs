@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Hesperus contributors
 
+// No console window behind the camera in Windows release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod camera;
 mod files;
@@ -55,6 +58,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("Hesperus Emulator — {}", spec::MODEL))
+            .with_icon(icon())
             .with_inner_size([1280.0, 860.0])
             .with_min_inner_size([900.0, 640.0])
             .with_drag_and_drop(true),
@@ -65,6 +69,12 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::HesperusApp::new(cc, &request)))),
     )
+}
+
+/// The logo, for the title bar, the taskbar and the Dock.
+fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("the icon is a valid PNG")
 }
 
 #[cfg(test)]
@@ -98,5 +108,12 @@ mod tests {
         let args = Args::try_parse_from(["hesperus-gui"]).unwrap();
         assert_eq!(args.flash_base, 0);
         assert!(args.flash.is_none() && args.program.is_none() && args.cmdline.is_none());
+    }
+
+    #[test]
+    fn the_icon_decodes() {
+        let icon = icon();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }
