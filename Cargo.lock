@@ -1839,7 +1839,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hesperus-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "hesperus-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "hesperus-firmware"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "crc32fast",
  "hex",
@@ -1883,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "hesperus-gui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap",
  "eframe",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "hesperus-s9"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "fatfs",
  "hesperus-core",

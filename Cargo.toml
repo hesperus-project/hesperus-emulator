@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/hesperus-core", "crates/hesperus-firmware", "crates/hesperus-s9", "crates/hesperus-cli"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
