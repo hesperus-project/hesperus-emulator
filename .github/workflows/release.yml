@@ -27,7 +27,6 @@ jobs:
             platform: windows-x86_64
           - os: macos-latest
             platform: macos-universal
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -35,8 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100
-        with:
-          targets: ${{ matrix.targets }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about@0.9.3
@@ -67,6 +64,8 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
+          # Here, so the targets go to the toolchain rust-toolchain.toml picks.
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo build --release --locked -p hesperus-gui -p hesperus-cli --target "$target"
           done
