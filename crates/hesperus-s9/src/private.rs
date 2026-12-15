@@ -93,6 +93,13 @@ pub const REQUIREMENTS: &[Requirement] = &[
         "Register maps for the peripherals we have to model",
     ),
     r(
+        "camera-readings",
+        "dumps/camera",
+        Medium,
+        "What tools/camera_fetch.py in the firmware-notes repository reads off a DC-S9 on its USB console: readings.json, boot-info.bin, eeprom/ and text/",
+        "Real ADC levels at power-on, and the camera's own adjustments and settings for `hesperus camera import`",
+    ),
+    r(
         "calibration",
         "dumps/calibration",
         Medium,
@@ -306,6 +313,11 @@ impl CameraFiles {
         self.root.join("camera/firmware.json")
     }
 
+    /// What the sub-microcontroller keeps on its backup battery, as JSON.
+    pub fn controller(&self) -> PathBuf {
+        self.root.join("camera/controller.json")
+    }
+
     /// The SD card's root, unless another folder was chosen.
     pub fn default_card(&self) -> PathBuf {
         self.root.join("camera/sd")
@@ -319,6 +331,11 @@ impl CameraFiles {
     /// Update keys: the AES payload key and the verifying public key.
     pub fn keys(&self) -> PathBuf {
         self.root.join("keys")
+    }
+
+    /// Readings off a real camera, which every power-on uses when present.
+    pub fn readings(&self) -> PathBuf {
+        self.root.join("dumps/camera")
     }
 }
 

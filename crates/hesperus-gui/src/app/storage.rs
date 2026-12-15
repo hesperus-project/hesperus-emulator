@@ -31,10 +31,10 @@ const RESCAN: f64 = 1.5;
 const TOAST_SECONDS: f64 = 4.0;
 const GOOD: Color32 = Color32::from_rgb(0x2f, 0x6b, 0x3c);
 const BAD: Color32 = Color32::from_rgb(0x8a, 0x2c, 0x28);
-const PLAIN: Color32 = Color32::from_rgb(0x33, 0x36, 0x3b);
+pub(super) const PLAIN: Color32 = Color32::from_rgb(0x33, 0x36, 0x3b);
 
 #[derive(Debug)]
-struct Toast {
+pub(super) struct Toast {
     text: String,
     fill: Color32,
     since: f64,
@@ -61,7 +61,7 @@ pub struct Storage {
     /// The running firmware is the one an install wrote.
     pub installed: bool,
     pub confirm_remove: bool,
-    toast: Option<Toast>,
+    pub(super) toast: Option<Toast>,
     /// `--cmdline`, kept for boots after an install.
     pub cmdline: Option<String>,
     /// Clicks waiting to be carried out.
@@ -116,7 +116,7 @@ impl Storage {
         }
     }
 
-    fn say(&mut self, text: impl Into<String>, fill: Color32, now: f64) {
+    pub(super) fn say(&mut self, text: impl Into<String>, fill: Color32, now: f64) {
         self.toast = Some(Toast {
             text: text.into(),
             fill,
@@ -205,6 +205,15 @@ impl HesperusApp {
         }
         self.finish_swap(now);
         self.reseat_card();
+        if let Core::Running(emu) = &self.core
+            && let Some(reason) = emu
+                .published
+                .lock()
+                .ok()
+                .and_then(|mut out| out.keep_error.take())
+        {
+            self.storage.say(reason, BAD, now);
+        }
     }
 
     /// Files changed in the card's folder reach the camera the way they
@@ -409,11 +418,16 @@ impl HesperusApp {
         machine.send(InputEvent::Monitor(self.input.monitor));
         self.input = machine.input().clone();
         let old = std::mem::replace(&mut self.core, Core::Idle(Box::new(machine)));
-        if let Core::Running(emulation) = old
-            && let Some(mut card) = emulation.finish()
-            && let Err(reason) = card.sync()
-        {
-            self.storage.say(reason, BAD, now);
+        if let Core::Running(emulation) = old {
+            let (card, keep_error) = emulation.finish();
+            if let Some(reason) = keep_error {
+                self.storage.say(reason, BAD, now);
+            }
+            if let Some(mut card) = card
+                && let Err(reason) = card.sync()
+            {
+                self.storage.say(reason, BAD, now);
+            }
         }
         self.storage.seated = None;
         self.firmware = None;

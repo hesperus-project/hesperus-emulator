@@ -19,12 +19,14 @@ use eframe::egui::{
 use hesperus_core::Framebuffer;
 use hesperus_core::sd::SdCard;
 use hesperus_s9::card_image::{self, Baseline};
+use hesperus_s9::keep;
+use hesperus_s9::private::CameraFiles;
 use hesperus_s9::{
     Button, ClockTime, InputEvent, InputState, Machine, Monitor, RunState, ShutterStage, Status,
     private,
 };
 
-use self::storage::Storage;
+use self::storage::{PLAIN, Storage};
 use crate::camera::{Camera, Pointer, Scene};
 use crate::firmware::{self, LoadError, Request};
 use crate::keymap::{self, Action, Keys};
@@ -48,6 +50,8 @@ const IDLE: Duration = Duration::from_millis(8);
 const REFRESH: Duration = Duration::from_millis(33);
 /// Serial output kept in memory.
 const CONSOLE_BYTES: usize = 128 * 1024;
+/// How long closing the window waits for the camera to turn off, seconds.
+const CLOSE_WAIT: f64 = 20.0;
 /// Lines of serial output drawn in the panel.
 const CONSOLE_LINES: usize = 200;
 
@@ -63,6 +67,50 @@ struct Published {
     console_view: String,
     /// Bumped whenever the console changes, so the window knows to copy it.
     revision: u64,
+    /// Why the camera's settings couldn't be saved, for the window to say.
+    keep_error: Option<String>,
+}
+
+/// Where the installed camera keeps its flash chip and its controller's
+/// memory between runs, and the chip's change count when it was last
+/// saved.
+#[derive(Debug)]
+struct Keeper {
+    files: CameraFiles,
+    saved: u64,
+}
+
+impl Keeper {
+    fn new(files: CameraFiles, machine: &Machine) -> Self {
+        Self {
+            files,
+            saved: flash_changes(machine),
+        }
+    }
+
+    /// Writes the controller's memory, and the chip if the firmware
+    /// changed it since.
+    fn keep(&mut self, machine: &Machine) -> Result<(), String> {
+        let failed = |error| format!("The camera's settings couldn't be saved: {error}");
+        keep::save_controller(&self.files.controller(), machine, host_clock()).map_err(failed)?;
+        let Some(nand) = machine.flash() else {
+            return Ok(());
+        };
+        let nand = nand.lock().map_err(|_| "the flash lock broke".to_owned())?;
+        if nand.changes() == self.saved {
+            return Ok(());
+        }
+        keep::save_flash(&self.files, &nand).map_err(failed)?;
+        self.saved = nand.changes();
+        Ok(())
+    }
+}
+
+fn flash_changes(machine: &Machine) -> u64 {
+    machine
+        .flash()
+        .and_then(|nand| nand.lock().ok().map(|nand| nand.changes()))
+        .unwrap_or(0)
 }
 
 /// The emulator, running beside the window so a slow boot never freezes it.
@@ -76,6 +124,8 @@ struct Emulation {
     stop: Arc<AtomicBool>,
     /// Hands back the card in the slot when the thread stops.
     handle: Option<JoinHandle<Option<HomeCard>>>,
+    /// Whether the camera's settings are saved for the next run.
+    keeps: bool,
 }
 
 /// A card in the camera and the folder it was built from.
@@ -117,7 +167,9 @@ pub(crate) enum CardJob {
 
 impl Emulation {
     /// Starts the emulator on `machine`, with `card` already in the slot.
-    fn spawn(mut machine: Machine, card: Option<HomeCard>) -> Self {
+    /// With `home`, what the camera keeps goes there whenever it turns
+    /// itself off and when the emulator stops.
+    fn spawn(mut machine: Machine, card: Option<HomeCard>, home: Option<CameraFiles>) -> Self {
         let (cards, jobs) = channel();
         if let Some(card) = card {
             let _ = cards.send(CardJob::Insert(card));
@@ -130,13 +182,16 @@ impl Emulation {
             console: String::new(),
             console_view: String::new(),
             revision: 0,
+            keep_error: None,
         }));
         let shared = Arc::clone(&published);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let mut keeper = home.map(|files| Keeper::new(files, &machine));
+        let keeps = keeper.is_some();
         let handle = thread::Builder::new()
             .name("hesperus-emulation".to_owned())
-            .spawn(move || emulate(&mut machine, &inbox, &jobs, &shared, &flag))
+            .spawn(move || emulate(&mut machine, &inbox, &jobs, &shared, &flag, &mut keeper))
             .expect("emulation thread");
         Self {
             events,
@@ -144,13 +199,24 @@ impl Emulation {
             published,
             stop,
             handle: Some(handle),
+            keeps,
         }
     }
 
-    /// Stops the emulator and takes the card out.
-    fn finish(mut self) -> Option<HomeCard> {
+    /// Stops the emulator and takes the card out. Also says why the
+    /// camera's settings couldn't be saved, if they couldn't.
+    fn finish(mut self) -> (Option<HomeCard>, Option<String>) {
         self.stop.store(true, Ordering::Relaxed);
-        self.handle.take()?.join().ok().flatten()
+        let card = self
+            .handle
+            .take()
+            .and_then(|handle| handle.join().ok().flatten());
+        let error = self
+            .published
+            .lock()
+            .ok()
+            .and_then(|mut out| out.keep_error.take());
+        (card, error)
     }
 }
 
@@ -172,6 +238,7 @@ fn emulate(
     jobs: &Receiver<CardJob>,
     published: &Arc<Mutex<Published>>,
     stop: &AtomicBool,
+    keeper: &mut Option<Keeper>,
 ) -> Option<HomeCard> {
     let mut refreshed = Instant::now();
     let mut home = None;
@@ -186,18 +253,34 @@ fn emulate(
             }
             machine.send(event);
         }
+        let was_on = machine.powered();
         // Running, not the lever: after OFF the camera turns itself off.
-        if machine.powered() && matches!(machine.run_state(), RunState::Running) {
+        if was_on && matches!(machine.run_state(), RunState::Running) {
             let _ = machine.run_slice(SLICE);
         } else {
             thread::sleep(IDLE);
+        }
+        if was_on && !machine.powered() {
+            keep(machine, keeper, published);
         }
         if refreshed.elapsed() >= REFRESH {
             refresh(machine, published);
             refreshed = Instant::now();
         }
     }
+    keep(machine, keeper, published);
     take_card(machine, &mut home)
+}
+
+fn keep(machine: &Machine, keeper: &mut Option<Keeper>, published: &Mutex<Published>) {
+    let Some(keeper) = keeper else {
+        return;
+    };
+    if let Err(error) = keeper.keep(machine)
+        && let Ok(mut out) = published.lock()
+    {
+        out.keep_error = Some(error);
+    }
 }
 
 /// Takes the card out of the slot, with where it came from.
@@ -308,6 +391,8 @@ pub struct HesperusApp {
     /// Preset the monitor is moving to.
     monitor_goal: Option<Monitor>,
     last_time: Option<f64>,
+    /// When the window was asked to close while the camera was on.
+    closing: Option<f64>,
 }
 
 impl fmt::Debug for HesperusApp {
@@ -363,6 +448,7 @@ impl HesperusApp {
             panel_open: true,
             monitor_goal: None,
             last_time: None,
+            closing: None,
         }
     }
 
@@ -389,7 +475,24 @@ impl HesperusApp {
                 self.storage.installed = loaded.installed.is_some();
                 machine.set_clock(host_clock());
                 let card = self.storage.card_for_boot();
-                self.core = Core::Running(Emulation::spawn(*machine, card));
+                // The installed camera keeps its settings between runs. A
+                // dump booted from elsewhere is left as it is.
+                let home = self
+                    .storage
+                    .files()
+                    .filter(|files| files.flash() == loaded.path);
+                if let Some(files) = &home {
+                    keep::load_controller(&files.controller(), &mut machine, host_clock());
+                }
+                // Levels measured on a real body, whichever flash boots.
+                if let Some(readings) = self.storage.files().and_then(|files| {
+                    hesperus_s9::readings::load(&files.readings())
+                        .ok()
+                        .flatten()
+                }) {
+                    machine.apply_readings(&readings);
+                }
+                self.core = Core::Running(Emulation::spawn(*machine, card, home));
                 self.send(InputEvent::Power(true), 0.0);
             }
             Err(LoadError::Missing) => self.core = Core::Idle(machine),
@@ -589,6 +692,34 @@ impl HesperusApp {
         self.screen.set(image, TextureOptions::LINEAR);
     }
 
+    /// Closing the window turns a camera that keeps its settings off
+    /// first, the way the lever does, because the firmware stores them as
+    /// it shuts down. The window closes once it's off, after `CLOSE_WAIT`,
+    /// or straight away on a second close. Turning it back on stays open.
+    fn tend_close(&mut self, ctx: &egui::Context, requested: bool, now: f64) {
+        let keeps = matches!(&self.core, Core::Running(emu) if emu.keeps);
+        let on = keeps && self.status().powered;
+        match self.closing {
+            None if requested && on => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.closing = Some(now);
+                if self.input.power {
+                    self.send(InputEvent::Power(false), now);
+                }
+                self.storage.say(
+                    "Turning the camera off so it keeps its settings. Close again to quit now.",
+                    PLAIN,
+                    now,
+                );
+            }
+            Some(_) if self.input.power => self.closing = None,
+            Some(since) if !on || now - since >= CLOSE_WAIT => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
+        }
+    }
+
     /// Copies the firmware's serial output across when the emulator has more
     /// of it than the panel last saw.
     fn sync_console(&mut self) {
@@ -658,6 +789,8 @@ impl HesperusApp {
             self.take_files(dropped, now);
         }
         self.tend_storage(parent, now);
+        let close = ui.input(|i| i.viewport().close_requested());
+        self.tend_close(ui.ctx(), close, now);
         self.sync_console();
         let status = self.status();
         let mut open = self.panel_open;
@@ -1074,6 +1207,7 @@ mod tests {
 
         use eframe::egui::DroppedFile;
         use hesperus_firmware::upd::{Builder, TYPE_ENCRYPTED, TYPE_VERBATIM};
+        use hesperus_s9::install;
 
         use super::*;
         use crate::setup::Stage;
@@ -1137,6 +1271,36 @@ mod tests {
                 output.textures_delta.clear();
             }
 
+            /// One frame, with the window's close button pressed if
+            /// `close`. Time stands still unless `tick`. Returns what the
+            /// app told the window.
+            fn window(&mut self, close: bool, tick: bool) -> Vec<egui::ViewportCommand> {
+                if tick {
+                    self.frame += 1;
+                }
+                let mut input = RawInput {
+                    screen_rect: Some(SCREEN),
+                    time: Some(f64::from(self.frame) / 60.0),
+                    ..Default::default()
+                };
+                if close {
+                    input
+                        .viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }
+                let app = &mut self.app;
+                let mut output = self.ctx.run_ui(input, |ui| app.frame(ui, None));
+                output.textures_delta.clear();
+                output
+                    .viewport_output
+                    .remove(&egui::ViewportId::ROOT)
+                    .map(|out| out.commands)
+                    .unwrap_or_default()
+            }
+
             fn until(&mut self, what: &str, done: impl Fn(&HesperusApp) -> bool) {
                 let deadline = Instant::now() + Duration::from_secs(30);
                 while !done(&self.app) {
@@ -1183,8 +1347,7 @@ mod tests {
             rig.until("installed", |app| {
                 matches!(app.storage.setup.stage, Stage::Failed(_))
             });
-            let installed =
-                hesperus_s9::install::Installed::load(&rig.app.storage.files().unwrap());
+            let installed = install::Installed::load(&rig.app.storage.files().unwrap());
             assert_eq!(installed.unwrap().file, "S9___V22.bin");
         }
 
@@ -1303,8 +1466,7 @@ mod tests {
             rig.until("installed", |app| {
                 matches!(app.storage.setup.stage, Stage::Failed(_))
             });
-            let installed =
-                hesperus_s9::install::Installed::load(&rig.app.storage.files().unwrap());
+            let installed = install::Installed::load(&rig.app.storage.files().unwrap());
             assert!(installed.unwrap().signature_checked);
         }
 
@@ -1328,7 +1490,7 @@ mod tests {
             let bin = s9_update(TYPE_VERBATIM);
             std::fs::write(&download, zipped("S9___V22.bin", &bin)).unwrap();
             let mut rig = rig(dir.path());
-            rig.app.core = Core::Running(Emulation::spawn(Machine::default(), None));
+            rig.app.core = Core::Running(Emulation::spawn(Machine::default(), None, None));
             assert!(!rig.app.setup_visible());
 
             rig.drop_files(&[download]);
@@ -1354,7 +1516,7 @@ mod tests {
             let slot = machine.card_slot();
             let card = rig.app.storage.card_for_boot();
             assert!(card.is_some());
-            rig.app.core = Core::Running(Emulation::spawn(machine, card));
+            rig.app.core = Core::Running(Emulation::spawn(machine, card, None));
             rig.until("the card is in", |app| app.status().card);
 
             std::fs::write(folder.join("NEW.TXT"), b"from the host").unwrap();
@@ -1396,6 +1558,175 @@ mod tests {
             slot.lock().unwrap().replace(SdCard::new(Box::new(store)));
             rig.app.shut_down(0.0);
             assert!(folder.join("P1000001.JPG").is_file());
+        }
+
+        /// A flash whose loader1 turns the camera on and straight off again.
+        fn flash_that_powers_off() -> Vec<u8> {
+            loader1_flash(false)
+        }
+
+        /// A flash whose loader1 turns the camera on, then either drops the
+        /// power again or waits with it held.
+        fn loader1_flash(stays_on: bool) -> Vec<u8> {
+            use hesperus_s9::machine::{PINCTRL_BASE, POWER_HOLD_PIN};
+            const LOAD: u32 = 0x0820_0000;
+            const CODE: usize = 0x800;
+            let mov = |rd: u32, value: u64| {
+                let part = |shift: u32| ((value >> (16 * shift)) & 0xFFFF) as u32;
+                [
+                    0xD280_0000 | part(0) << 5 | rd,
+                    0xF2A0_0000 | part(1) << 5 | rd,
+                    0xF2C0_0000 | part(2) << 5 | rd,
+                    0xF2E0_0000 | part(3) << 5 | rd,
+                ]
+            };
+            let bit = 1u64 << (POWER_HOLD_PIN - 192);
+            let mut code = Vec::new();
+            code.extend(mov(0, PINCTRL_BASE + 0x34));
+            code.extend(mov(1, bit << 16 | bit));
+            code.push(0xB900_0001); // str w1, [x0]
+            if stays_on {
+                code.extend([0xD503_207F, 0x17FF_FFFF]); // wfi; b .-4
+            } else {
+                code.extend(mov(1, bit << 16));
+                code.push(0xB900_0001);
+                code.push(0x1400_0000); // b .
+            }
+            let mut flash = vec![0xFF; 0x4_0000];
+            let size = 4 * code.len() as u32;
+            for (index, word) in [1, LOAD, LOAD, size, CODE as u32].into_iter().enumerate() {
+                flash[4 * index..4 * index + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            for (index, word) in code.into_iter().enumerate() {
+                flash[CODE + 4 * index..CODE + 4 * index + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            flash
+        }
+
+        #[test]
+        fn what_the_firmware_writes_to_flash_is_there_at_the_next_start() {
+            use hesperus_s9::ftl::{PAGE_SIZE, PAGES_PER_BLOCK};
+            let dir = tempfile::tempdir().unwrap();
+            let files = CameraFiles::new(dir.path());
+            let flash = flash_that_powers_off();
+            std::fs::create_dir_all(files.flash().parent().unwrap()).unwrap();
+            std::fs::write(files.flash(), &flash).unwrap();
+            let mut rig = rig(dir.path());
+            let mut machine = Machine::default();
+            machine.boot_camera(&flash).unwrap();
+            let nand = Arc::clone(machine.flash().unwrap());
+            rig.app.core = Core::Running(Emulation::spawn(machine, None, Some(files.clone())));
+            // The firmware stores a setting: logical block 8, flash address
+            // 0x100000, in a free block with a newer copy number.
+            let mut page = vec![0xFF; PAGE_SIZE];
+            page[0] = 0xAB;
+            nand.lock().unwrap().program(
+                100 * PAGES_PER_BLOCK,
+                &page,
+                &[0, 0, 8, 1, 0xFF, 0xFF, 0xFF, 0xFF],
+            );
+            rig.app.send(InputEvent::Power(true), 0.0);
+            let kept = || std::fs::read(files.flash()).unwrap();
+            rig.until("the flash is saved at power-off", |_| {
+                kept().get(0x10_0000) == Some(&0xAB)
+            });
+            assert_eq!(kept()[..0x800], flash[..0x800], "loader1 as it was");
+            let booted = Machine::default().boot_camera(&kept());
+            assert!(booted.is_ok(), "the saved flash boots");
+
+            assert!(files.controller().is_file(), "the controller's memory too");
+
+            // Unchanged since, so stopping leaves the file alone.
+            std::fs::write(files.flash(), b"untouched").unwrap();
+            rig.app.shut_down(0.0);
+            assert_eq!(kept(), b"untouched");
+        }
+
+        #[test]
+        fn the_controller_remembers_across_runs_of_the_installed_camera() {
+            let dir = tempfile::tempdir().unwrap();
+            let files = CameraFiles::new(dir.path());
+            std::fs::create_dir_all(files.flash().parent().unwrap()).unwrap();
+            std::fs::write(files.flash(), flash_that_powers_off()).unwrap();
+            let mut memory = hesperus_s9::ControllerMemory::default();
+            memory.registers[12] = 0x02;
+            memory.clock_set = true;
+            let mut before = Machine::default();
+            before.set_controller_memory(memory.clone());
+            keep::save_controller(&files.controller(), &before, host_clock()).unwrap();
+
+            let mut rig = rig(dir.path());
+            rig.app.boot(&Request::default());
+            assert!(matches!(rig.app.core, Core::Running(_)));
+            std::fs::remove_file(files.controller()).unwrap();
+            rig.app.shut_down(0.0);
+            let mut after = Machine::default();
+            assert!(keep::load_controller(
+                &files.controller(),
+                &mut after,
+                host_clock()
+            ));
+            assert_eq!(after.controller_memory(), memory);
+        }
+
+        /// The installed camera, booted and on, with loader1 holding the
+        /// power until the machine gives up on it after the lever.
+        fn running_camera(root: &Path) -> Rig {
+            let files = CameraFiles::new(root);
+            std::fs::create_dir_all(files.flash().parent().unwrap()).unwrap();
+            std::fs::write(files.flash(), loader1_flash(true)).unwrap();
+            let mut rig = rig(root);
+            rig.app.boot(&Request::default());
+            rig.until("the camera is on", |app| app.status().powered);
+            rig
+        }
+
+        #[test]
+        fn closing_the_window_turns_the_camera_off_first() {
+            use egui::ViewportCommand::{CancelClose, Close};
+            let dir = tempfile::tempdir().unwrap();
+            let mut rig = running_camera(dir.path());
+            assert_eq!(rig.window(true, true), [CancelClose]);
+            assert!(!rig.input().power, "the lever goes to OFF");
+            assert!(rig.app.storage.toast.is_some(), "and the window says why");
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !rig.window(false, false).contains(&Close) {
+                assert!(Instant::now() < deadline, "never closed");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                !rig.app.status().powered,
+                "it closes once the camera is off"
+            );
+            let files = CameraFiles::new(dir.path());
+            rig.app.shut_down(0.0);
+            assert!(files.controller().is_file(), "the settings were kept");
+        }
+
+        #[test]
+        fn a_second_close_quits_and_the_lever_back_on_stays_open() {
+            use egui::ViewportCommand::CancelClose;
+            let dir = tempfile::tempdir().unwrap();
+            let mut rig = running_camera(dir.path());
+            assert_eq!(rig.window(true, true), [CancelClose]);
+            assert!(rig.window(true, true).is_empty(), "no second wait");
+
+            rig.app.send(InputEvent::Power(true), 0.0);
+            assert!(rig.window(false, true).is_empty());
+            assert!(
+                rig.app.closing.is_none(),
+                "turned back on, so it stays open"
+            );
+            rig.app.shut_down(0.0);
+        }
+
+        #[test]
+        fn closing_a_camera_that_keeps_nothing_quits_at_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut rig = rig(dir.path());
+            rig.app.core = Core::Running(Emulation::spawn(Machine::default(), None, None));
+            assert!(rig.window(true, true).is_empty());
+            assert!(rig.app.closing.is_none());
         }
 
         /// Drops Panasonic's download on an empty camera and checks that it
@@ -1452,7 +1783,7 @@ mod tests {
             std::fs::create_dir_all(&out).unwrap();
             let dir = tempfile::tempdir().unwrap();
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0));
-            let update = Arc::new(hesperus_s9::install::Update {
+            let update = Arc::new(install::Update {
                 name: "S9___V21.bin".to_owned(),
                 data: s9_update(TYPE_ENCRYPTED),
             });
@@ -1475,7 +1806,7 @@ mod tests {
                     Box::new(move |app| {
                         app.storage.setup.stage = Stage::NeedKey {
                             update: Arc::clone(&update),
-                            keys: hesperus_s9::install::Keys {
+                            keys: install::Keys {
                                 aes: None,
                                 public: Some([1; 64]),
                             },
@@ -1507,7 +1838,7 @@ mod tests {
                             .unwrap();
                         std::fs::write(card.join("S9___V20.bin"), s9_update(TYPE_VERBATIM))
                             .unwrap();
-                        app.core = Core::Running(Emulation::spawn(Machine::default(), None));
+                        app.core = Core::Running(Emulation::spawn(Machine::default(), None, None));
                         app.firmware = Some("DC-S9 2.1 · 7 images".to_owned());
                         app.storage.installed = true;
                     }),
@@ -1557,7 +1888,7 @@ mod tests {
             let files = rig.app.storage.files().unwrap();
             std::fs::create_dir_all(files.flash().parent().unwrap()).unwrap();
             std::fs::write(files.flash(), [0u8; 16]).unwrap();
-            rig.app.core = Core::Running(Emulation::spawn(Machine::default(), None));
+            rig.app.core = Core::Running(Emulation::spawn(Machine::default(), None, None));
             rig.app.storage.installed = true;
             rig.app.send(InputEvent::Power(true), 0.0);
 

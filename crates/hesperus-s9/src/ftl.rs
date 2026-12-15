@@ -95,6 +95,8 @@ pub struct NandArray {
     mapping: Vec<Option<u32>>,
     written: HashMap<u32, Page>,
     erased: HashSet<u32>,
+    /// Programs and erases so far.
+    changes: u64,
 }
 
 impl std::fmt::Debug for NandArray {
@@ -190,7 +192,14 @@ impl NandArray {
             mapping,
             written: HashMap::new(),
             erased: HashSet::new(),
+            changes: 0,
         }
+    }
+
+    /// Counts programs and erases, so a frontend can tell whether the
+    /// array changed since it last saved it.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
     fn image_bytes(&self, offset: usize, out: &mut [u8]) {
@@ -266,6 +275,7 @@ impl NandArray {
         }
         page.programmed = true;
         self.written.insert(row, page);
+        self.changes += 1;
     }
 
     /// Pages programmed and blocks erased since power-on, for a saved
@@ -366,6 +376,7 @@ impl NandArray {
         let (written, erased): (Vec<(u32, Page)>, Vec<u32>) = hesperus_core::state::decode(bytes)?;
         self.written = written.into_iter().collect();
         self.erased = erased.into_iter().collect();
+        self.changes += 1;
         Ok(())
     }
 
@@ -375,6 +386,7 @@ impl NandArray {
             self.written.remove(&row);
         }
         self.erased.insert(block);
+        self.changes += 1;
     }
 }
 
@@ -503,5 +515,16 @@ mod tests {
                 .read((RESERVED_BLOCKS + 4) * PAGES_PER_BLOCK)
                 .programmed
         );
+    }
+
+    #[test]
+    fn programs_and_erases_are_counted() {
+        let mut nand = NandArray::from_image(image());
+        assert_eq!(nand.changes(), 0);
+        let _ = nand.read(RESERVED_BLOCKS * PAGES_PER_BLOCK);
+        assert_eq!(nand.changes(), 0, "reads change nothing");
+        nand.program(1, &[0; PAGE_SIZE], &[0; META_SIZE]);
+        nand.erase(RESERVED_BLOCKS + 10);
+        assert_eq!(nand.changes(), 2);
     }
 }

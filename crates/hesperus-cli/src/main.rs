@@ -10,7 +10,7 @@ use hesperus_firmware::{Format, entropy, isa, plf, upd, update};
 use hesperus_s9::card_image::Baseline;
 use hesperus_s9::install::FLASH_LEN as NEW_FLASH_LEN;
 use hesperus_s9::spec::{self, Confidence};
-use hesperus_s9::{BootOptions, ClockTime, InputEvent, Machine, RunState, private};
+use hesperus_s9::{BootOptions, ClockTime, InputEvent, Machine, RunState, keep, private};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -113,6 +113,11 @@ enum Command {
         /// run, with everything the camera wrote to it. Needs --camera.
         #[arg(long)]
         save_flash: Option<PathBuf>,
+        /// What the sub-microcontroller keeps while the camera is off:
+        /// read before power-on if the file exists, written after the run.
+        /// With --save-flash it carries a camera's settings to the next run.
+        #[arg(long)]
+        controller: Option<PathBuf>,
         /// Start the camera's clock at this local time, as
         /// `2026-01-01T12:00:00`, or `now`. Runs are repeatable only with
         /// a fixed time, so the default is 2026-01-01 12:00.
@@ -124,6 +129,26 @@ enum Command {
         /// gets this card after loading.
         #[arg(long)]
         card: Option<PathBuf>,
+        /// Use the ADC levels read off a real camera in this folder
+        /// (`readings.json`, normally private/dumps/camera).
+        #[arg(long)]
+        readings: Option<PathBuf>,
+    },
+    /// Readings taken off a real camera over its USB console.
+    #[command(subcommand)]
+    Camera(CameraCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum CameraCommand {
+    /// Copy the camera's EEPROM partitions (its factory adjustments and
+    /// settings) into an installed flash image, in place. Installing the
+    /// firmware again from scratch brings back the update's defaults.
+    Import {
+        #[arg(long, default_value = "private/dumps/camera")]
+        readings: PathBuf,
+        #[arg(long, default_value = "private/camera/flash.bin")]
+        flash: PathBuf,
     },
 }
 
@@ -258,8 +283,10 @@ fn main() -> Result<()> {
             load_state,
             save_state,
             save_flash,
+            controller,
             clock,
             card,
+            readings,
         } => run(
             frames,
             flash.as_deref(),
@@ -277,19 +304,43 @@ fn main() -> Result<()> {
                 load: load_state.as_deref(),
                 save: save_state.as_deref(),
                 flash: save_flash.as_deref(),
+                controller: controller.as_deref(),
             },
             clock.as_deref(),
             card.as_deref(),
+            readings.as_deref(),
         ),
+        Command::Camera(CameraCommand::Import { readings, flash }) => {
+            camera_import(&readings, &flash)
+        }
     }
 }
 
-/// Where `run` loads and saves machine states, and writes the flash.
+fn camera_import(readings: &Path, flash: &Path) -> Result<()> {
+    let mut image = read(flash)?;
+    let names = hesperus_s9::readings::import_eeprom(readings, &mut image)?;
+    if names.is_empty() {
+        bail!(
+            "no EEPROM partitions in {}",
+            readings.join("eeprom").display()
+        );
+    }
+    let part = flash.with_extension("bin.part");
+    fs::write(&part, &image).with_context(|| format!("writing {}", part.display()))?;
+    fs::rename(&part, flash).with_context(|| format!("replacing {}", flash.display()))?;
+    println!("Imported      {}", names.join(", "));
+    println!("Flash         {}", flash.display());
+    Ok(())
+}
+
+/// Where `run` loads and saves machine states, and writes the flash and
+/// the controller's memory.
 #[derive(Debug, Clone, Copy)]
 struct States<'a> {
     load: Option<&'a Path>,
     save: Option<&'a Path>,
     flash: Option<&'a Path>,
+    controller: Option<&'a Path>,
 }
 
 /// Something `--input` asks for at a point in the run.
@@ -1109,6 +1160,7 @@ fn hardware() {
         let tag = match c.confidence {
             Confidence::Official => "official",
             Confidence::Firmware => "firmware",
+            Confidence::Board => "board",
             Confidence::Reported => "reported",
             Confidence::Unknown => "UNKNOWN",
         };
@@ -1133,10 +1185,27 @@ fn run(
     states: States<'_>,
     clock: Option<&str>,
     card: Option<&Path>,
+    readings: Option<&Path>,
 ) -> Result<()> {
     let mut machine = Machine::default();
     if console {
         machine.console().lock().expect("console").echo = true;
+    }
+    if let Some(dir) = readings {
+        let Some(found) = hesperus_s9::readings::load(dir)? else {
+            bail!("{} has no {}", dir.display(), hesperus_s9::readings::FILE);
+        };
+        machine.apply_readings(&found);
+        println!("Readings      {}", dir.display());
+    }
+    if let Some(path) = states.controller
+        && path.exists()
+    {
+        // No time passes between runs, so they stay repeatable.
+        if !keep::load_controller(path, &mut machine, ClockTime::default()) {
+            bail!("{} isn't a saved controller", path.display());
+        }
+        println!("Controller    {}", path.display());
     }
     machine.send(InputEvent::Power(true));
     if let Some(clock) = clock {
@@ -1292,6 +1361,10 @@ fn run(
         }
         if let Some(path) = states.flash {
             save_flash(&machine, path)?;
+        }
+        if let Some(path) = states.controller {
+            keep::save_controller(path, &machine, ClockTime::default())?;
+            println!("Controller    {} saved", path.display());
         }
         Ok(())
     })();

@@ -18,6 +18,8 @@
 //! A conversion finishes a short time after the start bit and raises
 //! interrupt 394, the application's interrupt-table entry for this block.
 
+use std::sync::{Arc, Mutex};
+
 use hesperus_core::Cycles;
 use hesperus_core::bus::AccessSize;
 use hesperus_core::device::Device;
@@ -39,11 +41,19 @@ const DEFAULT_LEVEL: u16 = 0x200;
 /// battery reading, and powers off below 6.43 V.
 const BATTERY_CHANNEL: usize = 2;
 
+/// What the eight inputs measure, shared with the machine so readings off
+/// a real camera can replace the defaults.
+pub type SharedAdcLevels = Arc<Mutex<[u16; 8]>>;
+
+pub fn shared_adc_levels() -> SharedAdcLevels {
+    Arc::new(Mutex::new([DEFAULT_LEVEL; 8]))
+}
+
 #[derive(Debug)]
 pub struct PmcAdc {
     name: String,
     registers: [u32; 0x40],
-    inputs: [u16; 8],
+    inputs: SharedAdcLevels,
     lines: SharedIrqLines,
     irq: u32,
     battery: super::power::SharedBattery,
@@ -57,17 +67,25 @@ impl PmcAdc {
         lines: SharedIrqLines,
         irq: u32,
         battery: super::power::SharedBattery,
+        inputs: SharedAdcLevels,
     ) -> Self {
         Self {
             name: name.into(),
             registers: [0; 0x40],
-            inputs: [DEFAULT_LEVEL; 8],
+            inputs,
             lines,
             irq,
             battery,
             now: 0,
             done_at: None,
         }
+    }
+
+    fn levels(&self) -> [u16; 8] {
+        self.inputs
+            .lock()
+            .map(|levels| *levels)
+            .unwrap_or([DEFAULT_LEVEL; 8])
     }
 
     fn reg(&self, offset: u64) -> u32 {
@@ -90,11 +108,12 @@ impl PmcAdc {
             return;
         }
         self.done_at = None;
-        self.inputs[BATTERY_CHANNEL] = self.battery.load(std::sync::atomic::Ordering::Relaxed);
+        let mut levels = self.levels();
+        levels[BATTERY_CHANNEL] = self.battery.load(std::sync::atomic::Ordering::Relaxed);
         let selected = self.reg(CONTROL) & 0xFF;
         for channel in 0..8u64 {
             if selected & (1 << channel) != 0 {
-                let level = u32::from(self.inputs[channel as usize]);
+                let level = u32::from(levels[channel as usize]);
                 self.set_reg(RESULTS + 4 * channel, level);
             }
         }
@@ -107,16 +126,20 @@ impl PmcAdc {
 impl Device for PmcAdc {
     fn save_state(&self) -> hesperus_core::StateResult<Vec<u8>> {
         let registers: &[u32] = &self.registers;
-        hesperus_core::state::encode(&(registers, self.inputs, self.now, self.done_at))
+        hesperus_core::state::encode(&(registers, self.levels(), self.now, self.done_at))
     }
 
     fn load_state(&mut self, state: &[u8]) -> hesperus_core::StateResult<()> {
-        let registers: Vec<u32>;
-        (registers, self.inputs, self.now, self.done_at) = hesperus_core::state::decode(state)?;
+        let (registers, levels, now, done_at): (Vec<u32>, [u16; 8], Cycles, Option<Cycles>) =
+            hesperus_core::state::decode(state)?;
         if registers.len() != self.registers.len() {
             return Err(hesperus_core::StateError::Mismatch(self.name.clone()));
         }
         self.registers.copy_from_slice(&registers);
+        (self.now, self.done_at) = (now, done_at);
+        if let Ok(mut inputs) = self.inputs.lock() {
+            *inputs = levels;
+        }
         Ok(())
     }
 
@@ -185,7 +208,8 @@ mod tests {
     fn a_conversion_fills_the_selected_channels_and_interrupts() {
         let lines = hesperus_core::irq::IrqLines::new();
         let battery = super::super::power::shared_battery(80);
-        let mut adc = PmcAdc::new("adc", lines.clone(), 394, battery.clone());
+        let levels = shared_adc_levels();
+        let mut adc = PmcAdc::new("adc", lines.clone(), 394, battery.clone(), levels.clone());
         adc.write(CONTROL, AccessSize::Word, 0x200 | 0x05);
         adc.write(CONTROL, AccessSize::Word, 0x200 | 0x05 | u64::from(START));
         assert_eq!(adc.read(STATUS, AccessSize::Word) & 1, 1, "busy");
@@ -202,5 +226,14 @@ mod tests {
         let status = adc.read(STATUS, AccessSize::Word);
         adc.write(STATUS, AccessSize::Word, status & 0xFFF1);
         assert!(!lines.level(394));
+
+        // Levels set from outside show at the next conversion; the battery
+        // channel stays the battery's.
+        *levels.lock().unwrap() = [0x156, 0x17D, 0x372, 0, 0, 0, 0, 0];
+        adc.write(CONTROL, AccessSize::Word, 0x200 | 0x07 | u64::from(START));
+        adc.tick(2 * CONVERSION_CYCLES);
+        assert_eq!(adc.read(RESULTS, AccessSize::Word), 0x156);
+        assert_eq!(adc.read(RESULTS + 4, AccessSize::Word), 0x17D);
+        assert_eq!(adc.read(RESULTS + 8, AccessSize::Word), 806);
     }
 }

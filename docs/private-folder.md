@@ -21,6 +21,7 @@ cargo run -p hesperus-cli -- private
 | `board/` | high | High-resolution photos of both sides of the main PCB and every flex board, with chip markings legible |
 | `captures/uart/` | high | Serial console logs from power-on, if a debug UART is found |
 | `datasheets/` | high | Datasheets for identified chips |
+| `dumps/camera/` | medium | Readings off your camera over its USB console (see below) |
 | `dumps/calibration/` | medium | Per-unit EEPROM or adjustment data, if it lives outside the main flash |
 | `firmware/lens/` | medium | Lens firmware (`.plf`) for the lenses you own |
 | `captures/lens/` | medium | Logic analyser captures of the L-mount contacts |
@@ -34,7 +35,7 @@ cargo run -p hesperus-cli -- private
 | `manuals/` | low | Owner's manual and, if you have one, the service manual |
 | `keys/` | | Any keys recovered later |
 | `extracted/` | | Output of `hesperus fw extract` |
-| `camera/` | | Written by the GUI: the installed flash, the SD card and a note of which folder is the card |
+| `camera/` | | Written by the GUI: the installed flash, the sub-microcontroller's memory, the SD card and a note of which folder is the card |
 
 Subfolders are fine; the scan is recursive. Add a `README.md` in any folder for your own notes; the scan ignores it.
 
@@ -67,7 +68,9 @@ The GUI's measurements fit these exact images, so it checks the sizes and falls 
 
 ## GUI firmware
 
-With no firmware anywhere, the GUI covers the camera with an install card. Drop Panasonic's ZIP on it, or pick it with Choose file. The GUI unpacks it, finds the DC-S9 update by its header, runs the same checks as `hesperus fw apply` and writes a 256 MiB flash image to `private/camera/flash.bin`, with `firmware.json` beside it saying which version went in. It then boots that image. If the decryption key isn't in `private/keys/` yet, the card asks for it, with a row for each key that turns green once found. Choose key files accepts several files at once, and a file holding only the signature key is kept while the card waits for the decryption key. Remove firmware in the side panel deletes both files and brings the card back.
+With no firmware anywhere, the GUI covers the camera with an install card. Drop Panasonic's ZIP on it, or pick it with Choose file. The GUI unpacks it, finds the DC-S9 update by its header, runs the same checks as `hesperus fw apply` and writes a 256 MiB flash image to `private/camera/flash.bin`, with `firmware.json` beside it saying which version went in. It then boots that image. If the decryption key isn't in `private/keys/` yet, the card asks for it, with a row for each key that turns green once found. Choose key files accepts several files at once, and a file holding only the signature key is kept while the card waits for the decryption key. Remove firmware in the side panel deletes these files and brings the card back.
+
+The installed camera keeps its settings like the real one. Each time it turns itself off, and when the GUI closes, what the firmware wrote to flash goes back into `flash.bin`, and `controller.json` keeps what the sub-microcontroller holds on its backup battery: its register file, whether the clock was set, and the clock itself. At the next start the clock has moved on by the time the GUI was closed. The firmware only stores its settings while it shuts down, so closing the window with the camera on moves the lever to OFF first and waits for the camera to go off, up to 20 seconds. Closing a second time quits straight away, and turning the camera back on cancels the close. If the camera updated itself from a card, `firmware.json` gets the new version. A new install starts from a blank camera, so it deletes `controller.json`. A flash dump booted from anywhere else is never written to.
 
 The GUI boots whatever it finds, in this order: `--program`, then `--flash`, then `private/camera/flash.bin`, then `private/dumps/flash/*.bin`, then a `program` partition in `private/extracted/`. So an install, a flash dump or the output of `hesperus fw extract` is enough to boot the window with no arguments.
 
@@ -78,6 +81,26 @@ A file passed with `--flash` is read as a full flash image first, with the `prog
 The SD card is a folder that stands for the card's root, `private/camera/sd/` unless you pick another one with Change in the side panel. The choice is kept in `private/camera/card.json`. The card shows in the side panel once firmware is running; before that, the install card is the way in. Copy update to card, or dropping a file on the window, puts the DC-S9 update from Panasonic's ZIP on the card, and lens `.plf` files too. Updates for other models are refused. The panel lists what's on the card, marks body updates for this camera, and warns when there is more than one, because the camera won't update with two on the card. Open shows the folder in your file manager, so you can also copy files in by hand. The camera sees a change a moment later, when the card goes out and back in. Files the camera writes or changes reach the folder then, and when the emulator stops. A file you edit or remove in the folder stays that way unless the camera changes it too, and nothing the camera deletes is removed from the folder. Files FAT can't hold, such as names with `?` or two names that differ only in case, stay off the card, and the panel says which.
 
 The camera installs an update from MENU > Setup > Firmware Version > Firmware Update. The emulator doesn't run the camera's menus yet, so for now the card only holds the file until it does.
+
+## Readings off a camera
+
+`tools/camera_fetch.py`, in the firmware notes repository next to the console client, reads a DC-S9 running firmware 2.1 over its USB console in about 25 seconds. Open the console first and leave the camera idle. It refuses any other firmware build, because the addresses it reads belong to 2.1.
+
+```sh
+python3 tools/camera_fetch.py --out ../lumixs9-emulator/private/dumps/camera
+python3 tools/camera_fetch.py --out ../lumixs9-emulator/private/dumps/camera --i2c
+```
+
+Everything it does is a read, except `--i2c`, which writes to I2C channel 2's controller to sweep for devices while the firmware leaves that channel alone. It writes:
+
+| File | What it holds | Used by |
+| --- | --- | --- |
+| `readings.json` | The sub-microcontroller's sixteen ADC lines at rest, the SoC ADC's eight channels, the CPU clock, the timer rate, the codec ID, I2C state and some raw registers | Every power-on, in the GUI and with `hesperus run --readings` |
+| `eeprom/*.bin` | The application's RAM copies of the eight `eep_*` partitions: factory adjustments, model data and the owner's settings | `hesperus camera import` |
+| `boot-info.bin` | Loader1's boot-info block: what the sub-microcontroller answered at the last power-on | Reference |
+| `text/` | Console reports: codec and LCD driver registers, DVFS, temperatures | Reference |
+
+The GUI and `hesperus run --readings private/dumps/camera` use the ADC levels for lines nothing else drives; buttons, the mode dial and the battery still drive theirs. `hesperus camera import` copies the EEPROM partitions into `private/camera/flash.bin` in place, so the emulated camera starts with your camera's adjustments, language and other settings. It clears the setting that turns USB into the console. Installing the firmware again from scratch brings back the update's defaults.
 
 ## Capture tips
 

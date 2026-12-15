@@ -75,6 +75,7 @@ pub fn build(folder: &Path) -> io::Result<Built> {
         copy_in(folder, &fs.root_dir(), "", &mut baseline, &mut skipped)?;
     }
     drop(fs);
+    tidy_dot_entries(&mut disk)?;
     Ok(Built {
         store,
         baseline,
@@ -341,6 +342,131 @@ fn write_mbr(store: &mut SparseStore) {
     store.write_block(0, &mbr);
 }
 
+const DIR_ENTRY: usize = 32;
+const ATTR_LONG_NAME: u8 = 0x0F;
+const ATTR_VOLUME: u8 = 0x08;
+const ATTR_DIRECTORY: u8 = 0x10;
+const DELETED: u8 = 0xE5;
+const DOT: &[u8; 11] = b".          ";
+const DOT_DOT: &[u8; 11] = b"..         ";
+
+/// Where a FAT32 volume keeps its FAT, its clusters and its root folder,
+/// in bytes from the start of the partition.
+struct Layout {
+    fat: u64,
+    data: u64,
+    cluster: u64,
+    clusters: u32,
+    root: u32,
+}
+
+impl Layout {
+    fn read(disk: &mut Partition<'_>) -> io::Result<Self> {
+        let mut boot = [0u8; BLOCK];
+        disk.seek(SeekFrom::Start(0))?;
+        disk.read_exact(&mut boot)?;
+        let half = |at: usize| u64::from(u16::from_le_bytes([boot[at], boot[at + 1]]));
+        let word =
+            |at: usize| u32::from_le_bytes([boot[at], boot[at + 1], boot[at + 2], boot[at + 3]]);
+        let sector = half(11);
+        let cluster = sector * u64::from(boot[13]);
+        let fat = half(14) * sector;
+        let data = fat + u64::from(boot[16]) * u64::from(word(36)) * sector;
+        let total = u64::from(word(32)) * sector;
+        Ok(Self {
+            fat,
+            data,
+            cluster,
+            clusters: (total.saturating_sub(data) / cluster.max(1)) as u32,
+            root: word(44),
+        })
+    }
+
+    fn offset(&self, cluster: u32) -> u64 {
+        self.data + u64::from(cluster - 2) * self.cluster
+    }
+
+    /// The clusters of the chain that starts at `first`.
+    fn chain(&self, disk: &mut Partition<'_>, first: u32) -> io::Result<Vec<u32>> {
+        let mut chain = Vec::new();
+        let mut next = first;
+        while (2..self.clusters + 2).contains(&next) && chain.len() <= self.clusters as usize {
+            chain.push(next);
+            let mut entry = [0u8; 4];
+            disk.seek(SeekFrom::Start(self.fat + 4 * u64::from(next)))?;
+            disk.read_exact(&mut entry)?;
+            next = u32::from_le_bytes(entry) & 0x0FFF_FFFF;
+        }
+        Ok(chain)
+    }
+}
+
+fn first_cluster(entry: &[u8]) -> u32 {
+    u32::from(u16::from_le_bytes([entry[20], entry[21]])) << 16
+        | u32::from(u16::from_le_bytes([entry[26], entry[27]]))
+}
+
+/// The FAT library writes a long name in front of every folder's "." and
+/// ".." entries, so they don't sit in its first two slots. The camera's
+/// FAT code expects them there: with the long names in the way it deletes
+/// the files of its picture database (`PRIVATE/PANA_GRP/PAVC/LUMIX/*.D00`)
+/// and reports the card as full. This takes those long names out and
+/// points ".." at cluster 0 when the parent is the root, as Microsoft's
+/// FAT specification has it.
+fn tidy_dot_entries(disk: &mut Partition<'_>) -> io::Result<()> {
+    let layout = Layout::read(disk)?;
+    let cluster_bytes = layout.cluster as usize;
+    // Each folder with whether its parent is the root; the root has none.
+    let mut todo = vec![(layout.root, None)];
+    while let Some((first, parent_is_root)) = todo.pop() {
+        let clusters = layout.chain(disk, first)?;
+        let mut raw = vec![0u8; clusters.len() * cluster_bytes];
+        for (chunk, &cluster) in raw.chunks_mut(cluster_bytes).zip(&clusters) {
+            disk.seek(SeekFrom::Start(layout.offset(cluster)))?;
+            disk.read_exact(chunk)?;
+        }
+        let mut kept = Vec::with_capacity(raw.len());
+        let mut long_name = Vec::new();
+        let (slots, _) = raw.as_chunks::<DIR_ENTRY>();
+        for slot in slots.iter().take_while(|slot| slot[0] != 0) {
+            let mut entry = *slot;
+            if entry[11] == ATTR_LONG_NAME {
+                long_name.extend_from_slice(&entry);
+                continue;
+            }
+            let name = &entry[..11];
+            let dot = name == DOT || name == DOT_DOT;
+            if dot && parent_is_root.is_some() {
+                long_name.clear();
+                if name == DOT_DOT && parent_is_root == Some(true) {
+                    entry[20..22].fill(0);
+                    entry[26..28].fill(0);
+                }
+            } else {
+                kept.append(&mut long_name);
+                let attributes = entry[11];
+                if !dot
+                    && entry[0] != DELETED
+                    && attributes & ATTR_DIRECTORY != 0
+                    && attributes & ATTR_VOLUME == 0
+                {
+                    todo.push((first_cluster(&entry), Some(parent_is_root.is_none())));
+                }
+            }
+            kept.extend_from_slice(&entry);
+        }
+        kept.append(&mut long_name);
+        kept.resize(raw.len(), 0);
+        if kept != raw {
+            for (chunk, &cluster) in kept.chunks(cluster_bytes).zip(&clusters) {
+                disk.seek(SeekFrom::Start(layout.offset(cluster)))?;
+                disk.write_all(chunk)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A byte stream over a run of blocks, for the FAT library.
 struct Partition<'a> {
     store: &'a mut dyn BlockStore,
@@ -575,6 +701,100 @@ mod tests {
         assert_eq!(synced.written, 0);
         assert_eq!(synced.failed.len(), 1, "{synced:?}");
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// The raw entries of the folder at `path`, up to the end marker, and
+    /// the folder's first cluster.
+    fn slots(store: &mut SparseStore, path: &[&str]) -> (Vec<[u8; DIR_ENTRY]>, u32) {
+        let mut disk = Partition::new(store, PARTITION_START, CARD_BLOCKS - PARTITION_START);
+        let layout = Layout::read(&mut disk).unwrap();
+        let mut cluster = layout.root;
+        let mut depth = 0;
+        loop {
+            let mut entries = Vec::new();
+            for at in layout.chain(&mut disk, cluster).unwrap() {
+                let mut raw = vec![0u8; layout.cluster as usize];
+                disk.seek(SeekFrom::Start(layout.offset(at))).unwrap();
+                disk.read_exact(&mut raw).unwrap();
+                entries.extend_from_slice(raw.as_chunks::<DIR_ENTRY>().0);
+            }
+            entries.truncate(entries.iter().position(|e| e[0] == 0).unwrap());
+            let Some(name) = path.get(depth) else {
+                return (entries, cluster);
+            };
+            let short = format!("{name:<11}");
+            cluster = first_cluster(
+                entries
+                    .iter()
+                    .find(|e| e[11] != ATTR_LONG_NAME && &e[..11] == short.as_bytes())
+                    .unwrap(),
+            );
+            depth += 1;
+        }
+    }
+
+    #[test]
+    fn dot_entries_take_the_first_two_slots_of_every_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let lumix = dir.path().join("PRIVATE/PANA_GRP/PAVC/LUMIX");
+        fs::create_dir_all(&lumix).unwrap();
+        fs::write(lumix.join("CONTENTS.D00"), vec![0xA5; 70_000]).unwrap();
+        fs::create_dir_all(dir.path().join("DCIM/100_PANA")).unwrap();
+        let mut store = build(dir.path()).unwrap().store;
+
+        for path in [
+            &["PRIVATE"][..],
+            &["PRIVATE", "PANA_GRP"],
+            &["PRIVATE", "PANA_GRP", "PAVC"],
+            &["PRIVATE", "PANA_GRP", "PAVC", "LUMIX"],
+            &["DCIM"],
+            &["DCIM", "100_PANA"],
+        ] {
+            let (entries, own) = slots(&mut store, path);
+            let (_, parent) = slots(&mut store, &path[..path.len() - 1]);
+            assert_eq!(&entries[0][..11], DOT, "{path:?}");
+            assert_eq!(&entries[1][..11], DOT_DOT, "{path:?}");
+            assert_eq!(first_cluster(&entries[0]), own, "{path:?}");
+            let up = if path.len() == 1 { 0 } else { parent };
+            assert_eq!(first_cluster(&entries[1]), up, "{path:?}");
+        }
+        with_card(&mut store, |root| {
+            let mut data = Vec::new();
+            root.open_file("PRIVATE/PANA_GRP/PAVC/LUMIX/CONTENTS.D00")
+                .unwrap()
+                .read_to_end(&mut data)
+                .unwrap();
+            assert_eq!(data, vec![0xA5; 70_000]);
+        });
+    }
+
+    #[test]
+    fn a_folder_longer_than_a_cluster_keeps_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("DCIM/100_PANA");
+        fs::create_dir_all(&folder).unwrap();
+        // Two slots each with their long names: past one 32 KiB cluster.
+        let names: Vec<String> = (1..=700).map(|n| format!("P{n:07}.JPG")).collect();
+        for name in &names {
+            fs::write(folder.join(name), name.as_bytes()).unwrap();
+        }
+        let mut store = build(dir.path()).unwrap().store;
+        let (entries, _) = slots(&mut store, &["DCIM", "100_PANA"]);
+        assert!(entries.len() * DIR_ENTRY > CLUSTER as usize);
+        assert_eq!(&entries[0][..11], DOT);
+        assert_eq!(&entries[1][..11], DOT_DOT);
+        with_card(&mut store, |root| {
+            let dcim = root.open_dir("DCIM/100_PANA").unwrap();
+            assert_eq!(dcim.iter().count(), names.len() + 2);
+            for name in &names {
+                let mut data = Vec::new();
+                dcim.open_file(name)
+                    .unwrap()
+                    .read_to_end(&mut data)
+                    .unwrap();
+                assert_eq!(data, name.as_bytes());
+            }
+        });
     }
 
     #[test]

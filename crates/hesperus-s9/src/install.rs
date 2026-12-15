@@ -46,6 +46,8 @@ pub enum InstallError {
     Io { path: PathBuf, message: String },
     #[error("no firmware version block where stage 0 keeps it")]
     NoVersion,
+    #[error("the camera's flash has no partition table, so it wasn't saved")]
+    NoPartitionTable,
 }
 
 fn explain(error: &FirmwareError) -> String {
@@ -400,6 +402,8 @@ pub fn install(
     let mut flash = vec![0xFF; FLASH_LEN];
     let report = update::apply_with_progress(&image, &options, &mut flash, progress)?;
     write_atomic(&files.flash(), &flash)?;
+    // A fresh flash has no settings, so the camera starts as if new.
+    remove_file(&files.controller())?;
     let installed = Installed {
         file: update.name.clone(),
         version: update.version(),
@@ -414,14 +418,18 @@ pub fn install(
 
 /// Deletes the installed firmware, leaving the camera empty again.
 pub fn remove(files: &CameraFiles) -> Result<(), InstallError> {
-    for path in [files.flash(), files.firmware()] {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(&path)(error)),
-        }
+    for path in [files.flash(), files.firmware(), files.controller()] {
+        remove_file(&path)?;
     }
     Ok(())
+}
+
+fn remove_file(path: &Path) -> Result<(), InstallError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(path)(error)),
+    }
 }
 
 /// Where stage 0, the first image in the program partition's boot table,
@@ -460,6 +468,14 @@ pub fn set_installed_version(flash: &mut [u8], version: u16) -> Result<u16, Inst
     Ok(old)
 }
 
+/// The BCD the camera stores as text: 0x0210 is `2.1`, 0x0105 is `1.05`.
+pub fn version_text(bcd: u16) -> String {
+    let [major, minor] = bcd.to_be_bytes();
+    let minor = format!("{minor:02x}");
+    let minor = minor.strip_suffix('0').unwrap_or(&minor);
+    format!("{major:x}.{minor}")
+}
+
 /// `2.1`, `2.10` or `1.05` as the BCD the camera stores, 0x0210 or 0x0105.
 pub fn parse_version(text: &str) -> Option<u16> {
     let (major, minor) = text.trim().split_once('.')?;
@@ -490,7 +506,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), InstallError
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use hesperus_firmware::p256;
     use hesperus_firmware::upd::{
         Builder, SIGNATURE_LEN, SIGNATURE_OFFSET, TYPE_ENCRYPTED, TYPE_VERBATIM, refresh_checksum,
@@ -658,6 +674,9 @@ mod tests {
             aes: Some(AES),
             public: Some(public()),
         };
+        // Left from a camera that ran before.
+        fs::create_dir_all(dir.path().join("camera")).unwrap();
+        fs::write(files.controller(), b"{}").unwrap();
         let mut last = 0.0;
         let installed = install(&update(), &keys, &files, |p| last = p.fraction()).unwrap();
         assert_eq!(last, 1.0);
@@ -665,6 +684,7 @@ mod tests {
         assert_eq!(installed.label(), "DC-S9 2.1");
         assert!(installed.signature_checked);
         assert_eq!(Installed::load(&files), Some(installed));
+        assert!(!files.controller().exists(), "a new camera starts blank");
 
         let flash = fs::read(files.flash()).unwrap();
         assert_eq!(flash.len(), FLASH_LEN);
@@ -672,8 +692,10 @@ mod tests {
         assert!(flash[0x82000..0x100000].iter().all(|&b| b == 0xFF));
         assert!(!dir.path().join("camera/flash.bin.part").exists());
 
+        fs::write(files.controller(), b"{}").unwrap();
         remove(&files).unwrap();
         assert!(!files.flash().exists() && Installed::load(&files).is_none());
+        assert!(!files.controller().exists());
         remove(&files).unwrap();
     }
 
@@ -741,7 +763,7 @@ mod tests {
 
     /// A flash image whose boot table puts stage 0 two blocks into the
     /// program partition, with a version block for `version`.
-    fn versioned_flash(version: u16) -> Vec<u8> {
+    pub(crate) fn versioned_flash(version: u16) -> Vec<u8> {
         let program = 0x80000;
         let mut flash = vec![0xFF; 0xC0000];
         flash[program..program + 64].fill(0);
@@ -778,6 +800,15 @@ mod tests {
 
     #[test]
     fn versions_read_as_the_camera_stores_them() {
+        for (text, bcd) in [
+            ("2.1", 0x0210),
+            ("1.05", 0x0105),
+            ("2.0", 0x0200),
+            ("10.25", 0x1025),
+        ] {
+            assert_eq!(version_text(bcd), text);
+            assert_eq!(parse_version(text), Some(bcd));
+        }
         assert_eq!(parse_version("2.1"), Some(0x0210));
         assert_eq!(parse_version("2.10"), Some(0x0210));
         assert_eq!(parse_version("2.0"), Some(0x0200));

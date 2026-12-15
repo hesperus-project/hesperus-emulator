@@ -15,21 +15,20 @@ use hesperus_core::{
 use crate::boot::{self, BootError, BootOptions, LOADER2_LOAD, LoadedImage};
 use crate::controls::{Button, InputEvent, InputState, ShutterStage};
 use crate::devices::{
-    Apu, ApuWindow, ClockTime, CoreControl, DisplayController, DmaWindow, Gic, GpioBlock,
-    I2cController, NandController, NandDmaWindow, PanelLines, PinInputs, PmcAdc, PowerIc, Pro,
-    RegisterFile, ReloadTimers, Requester, ResetController, Rule, SambaZ, SharedBattery,
-    SharedCoreControl, SharedNand, SharedPanelLines, SharedPinInputs, SharedSink, SharedTouchLink,
-    SpiController, SpiSlave, SystemController, SystemCounter, TouchPanel, UartSink, UsioUart,
-    WfiStatus, requester_value,
+    Apu, ApuWindow, ClockTime, ControllerMemory, CoreControl, DisplayController, DmaWindow, Gic,
+    GpioBlock, I2cController, NandController, NandDmaWindow, PanelLines, PinInputs, PmcAdc,
+    PowerIc, Pro, RegisterFile, ReloadTimers, Requester, ResetController, Rule, SambaZ,
+    SharedAdcLevels, SharedBattery, SharedCoreControl, SharedNand, SharedPanelLines,
+    SharedPinInputs, SharedSink, SharedTouchLink, SpiController, SpiSlave, SystemController,
+    SystemCounter, TouchPanel, UartSink, UsioUart, WfiStatus, requester_value,
 };
 use crate::ftl::NandArray;
 use crate::spec;
 
 pub const FRAME_RATE: u64 = 60;
 
-/// DRAM sits above the 4 GiB line. The window is 4 GiB wide because U-Boot
-/// maps that much and the application and RTOS images live at 0x4_0F926000
-/// and 0x4_AC000000; the real size is still unconfirmed.
+/// DRAM sits above the 4 GiB line. The board has two 2 GiB Micron chips,
+/// which fill the 4 GiB window U-Boot maps.
 pub const DRAM_BASE: u64 = 0x0004_0000_0000;
 pub const DRAM_SIZE: u64 = 0x0001_0000_0000;
 /// A small window at address zero holds the glyph table, whose boot-table
@@ -400,7 +399,7 @@ pub const COUNTER_HZ: u64 = 24_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MachineConfig {
-    /// Placeholder until the real SoC clock is known.
+    /// The A53 cores' clock. A running camera's CPU PLL gives 1 GHz.
     pub cpu_hz: u64,
     pub unmapped_policy: UnmappedPolicy,
 }
@@ -445,7 +444,7 @@ enum Event {
 }
 
 /// First bytes of a saved state; the last one is the format version.
-const STATE_MAGIC: [u8; 9] = *b"HESPERUS\x05";
+const STATE_MAGIC: [u8; 9] = *b"HESPERUS\x06";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedCore {
@@ -523,6 +522,12 @@ pub struct Machine {
     touch: SharedTouchLink,
     /// The battery voltage the ADCs measure.
     battery: SharedBattery,
+    /// What the SoC's own ADC measures on its other channels.
+    soc_adc: SharedAdcLevels,
+    /// Where the controller's ADC lines rest with nothing pressed. Like the
+    /// SoC ADC levels, it comes from readings off a camera and stays out of
+    /// saved states.
+    controller_resting: [u16; 16],
     /// The SD card slot.
     slot: SharedSlot,
     /// Pin levels to drive later, as (cycle, pin, high): dial detents.
@@ -643,6 +648,7 @@ struct Wiring<'a> {
     pins: &'a SharedPinInputs,
     touch: &'a SharedTouchLink,
     battery: &'a SharedBattery,
+    soc_adc: &'a SharedAdcLevels,
     slot: &'a SharedSlot,
     cpu_hz: u64,
 }
@@ -657,6 +663,7 @@ fn map_hardware(bus: &mut Bus, wiring: Wiring<'_>) {
         pins,
         touch,
         battery,
+        soc_adc,
         slot,
         cpu_hz,
     } = wiring;
@@ -774,6 +781,7 @@ fn map_hardware(bus: &mut Bus, wiring: Wiring<'_>) {
             lines.clone(),
             PMC_ADC_IRQ,
             battery.clone(),
+            soc_adc.clone(),
         )),
     )
     .expect("pmc-adc");
@@ -994,6 +1002,7 @@ impl Machine {
         let pins: SharedPinInputs = Arc::new(Mutex::new(PinInputs::default()));
         let touch = SharedTouchLink::default();
         let battery = crate::devices::power::shared_battery(InputState::default().battery);
+        let soc_adc = crate::devices::pmc_adc::shared_adc_levels();
         let slot = SharedSlot::default();
         map_hardware(
             &mut bus,
@@ -1006,6 +1015,7 @@ impl Machine {
                 pins: &pins,
                 touch: &touch,
                 battery: &battery,
+                soc_adc: &soc_adc,
                 slot: &slot,
                 cpu_hz: config.cpu_hz,
             },
@@ -1027,6 +1037,8 @@ impl Machine {
             pins,
             touch,
             battery,
+            soc_adc,
+            controller_resting: crate::devices::submicon::DEFAULT_RESTING,
             slot,
             pin_changes: std::collections::VecDeque::new(),
             horizon: Cycles::MAX,
@@ -1658,7 +1670,7 @@ impl Machine {
             return;
         }
         if let Ok(mut panel) = self.panel.lock() {
-            panel.apply(&self.input);
+            panel.apply(&self.input, &self.controller_resting);
         }
         self.drive_button_pins();
         match event {
@@ -2066,6 +2078,42 @@ impl Machine {
             panel.clock = time;
             panel.clock_mark = self.scheduler.now();
             panel.now = self.scheduler.now();
+        }
+    }
+
+    /// Uses levels measured on a real camera ([`crate::readings`]) for the
+    /// ADC inputs nothing else drives: the controller's lines at rest and
+    /// the SoC ADC's channels. Buttons, the mode dial and the battery still
+    /// drive their own. They hold until the machine is dropped.
+    pub fn apply_readings(&mut self, readings: &crate::readings::CameraReadings) {
+        if let Some(controller) = &readings.controller {
+            self.controller_resting = controller.resting;
+            if let Ok(mut panel) = self.panel.lock() {
+                panel.apply(&self.input, &self.controller_resting);
+            }
+        }
+        if let Some(levels) = readings.soc_adc
+            && let Ok(mut inputs) = self.soc_adc.lock()
+        {
+            *inputs = levels;
+        }
+    }
+
+    /// What the sub-microcontroller keeps on its backup battery.
+    pub fn controller_memory(&self) -> ControllerMemory {
+        self.panel
+            .lock()
+            .map(|panel| panel.memory.clone())
+            .unwrap_or_default()
+    }
+
+    /// Restores [`Machine::controller_memory`], as if the backup battery
+    /// had kept it since. A new machine has no DRAM to resume, so the port
+    /// bits that would send loader1 down the retention path are dropped.
+    pub fn set_controller_memory(&mut self, mut memory: ControllerMemory) {
+        memory.output_port &= !ControllerMemory::RETENTION_PORT_BITS;
+        if let Ok(mut panel) = self.panel.lock() {
+            panel.memory = memory;
         }
     }
 

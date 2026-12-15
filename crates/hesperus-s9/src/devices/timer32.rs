@@ -75,8 +75,8 @@ impl ReloadTimers {
 
     /// `DD_TMR32_Calculate` only ever puts 0, 1 or 2 in bits 11:10. The
     /// application also sets bit 12 on the channels it runs freely (0 and
-    /// 19); what that bit selects isn't known, so it doesn't change the rate
-    /// here.
+    /// 19). On a running camera channel 19 still counts at 54 MHz / 32 with
+    /// it set, so it doesn't change the rate.
     fn prescaler(control: u32) -> Option<u64> {
         match (control >> 10) & 3 {
             0 => Some(2),

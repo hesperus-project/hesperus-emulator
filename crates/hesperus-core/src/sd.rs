@@ -830,4 +830,22 @@ mod tests {
     fn crc7_matches_a_known_cmd0() {
         assert_eq!(crc7(&[0x40, 0, 0, 0, 0]), 0x4A);
     }
+
+    /// The Phison card in the README of github.com/maxkueng/sdcard-cid-decode.
+    #[test]
+    fn cid_matches_a_published_card() {
+        let mut card = card();
+        card.identity = Identity {
+            manufacturer: 0x27,
+            oem: *b"PH",
+            product: *b"SD32G",
+            revision: 0x30,
+            serial: 0x01B4_4EED,
+            date: (2015, 2),
+        };
+        assert_eq!(
+            card.cid(),
+            [0x2750_4853, 0x4433_3247, 0x3001_B44E, 0xED00_F221]
+        );
+    }
 }

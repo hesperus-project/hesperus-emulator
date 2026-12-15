@@ -3,7 +3,8 @@
 
 //! The sub-microcontroller on USIO channel 5 (4 Mbaud, 8E1), which loader1
 //! calls the PMIC. It holds the clock, reads most buttons and the mode dial,
-//! and keeps a small register file across power cycles.
+//! and keeps a small register file across power cycles ([`ControllerMemory`]).
+//! It runs off the backup battery, so only a flat one clears that memory.
 //!
 //! The SoC is always the master. It sends 8-byte frames, `[cmd, p1..p7]`
 //! with no checksum, and the controller answers with a fixed number of
@@ -21,6 +22,10 @@
 //! - 0x17: byte 1 is the wake reason; 0 is a plain power-on.
 //! - 0x44: the clock, binary hour, minute, second, day, month, year - 2000.
 //! - 0x4A: the 20-byte register file.
+//! - 0x4E 01: byte 1 bit 0 says the clock still holds a time that was set.
+//!   Loader1 keeps it at boot-info +0x50. With it clear the application
+//!   counts the clock as lost (0x11CC9A7D0, 0x11CC9A690) and asks for the
+//!   time zone and clock again. Setting the clock with 0x43 sets it.
 //! - 0x4C 01: sixteen big-endian 12-bit ADC readings. Buttons sit on
 //!   resistor ladders (channels 6, 10 and 11) and the mode dial on channels
 //!   5 and 7; a level within 0xE0 of a ladder step counts as pressed.
@@ -64,6 +69,8 @@ const FIRMWARE_VERSION: u16 = 0x0105;
 /// Ladder levels, on the 12-bit scale. Released buttons pull the line up.
 const LADDER: [u16; 5] = [0x000, 0x2E2, 0x688, 0x9A0, 0xC9A];
 const RELEASED: u16 = 0xFFF;
+/// Lines a camera's ladders, mode dial and battery don't drive.
+pub const DEFAULT_RESTING: [u16; 16] = [RELEASED; 16];
 /// Events the 0x56 poll reports. The application's poll handler
 /// (0x11CC784A0) reads the input port with 0x15 on bit 0 and the clock
 /// with 0x44 on bit 2; bits 1, 3 and 4 go back with a 0x57 command.
@@ -156,6 +163,24 @@ impl Default for ClockTime {
     }
 }
 
+/// What the controller keeps on its backup battery while the camera is
+/// off. A controller whose battery ran flat starts with all of it cleared.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ControllerMemory {
+    /// The register file commands 0x45 to 0x48 write and 0x4A reads.
+    pub registers: [u8; 20],
+    /// The port 0x4B sets. Loader1 sets bits 3 and 4 before a retention
+    /// power-off.
+    pub output_port: u8,
+    /// Whether the clock has been set since then.
+    pub clock_set: bool,
+}
+
+impl ControllerMemory {
+    /// Port bits that tell loader1 DRAM was kept in self-refresh.
+    pub const RETENTION_PORT_BITS: u8 = 0x18;
+}
+
 /// What the controller's pins see: the buttons, the mode dial and the
 /// battery. The machine updates it as input arrives.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -170,6 +195,7 @@ pub struct PanelLines {
     pub clock_mark: Cycles,
     /// Machine time when the lines were last brought up to date.
     pub now: Cycles,
+    pub memory: ControllerMemory,
 }
 
 impl Default for PanelLines {
@@ -181,8 +207,9 @@ impl Default for PanelLines {
             clock: ClockTime::default(),
             clock_mark: 0,
             now: 0,
+            memory: ControllerMemory::default(),
         };
-        lines.apply(&InputState::default());
+        lines.apply(&InputState::default(), &DEFAULT_RESTING);
         lines
     }
 }
@@ -202,8 +229,9 @@ impl PanelLines {
     }
 
     /// Sets the pins from the body's controls. A change on the input port
-    /// raises the event that makes the application read it again.
-    pub fn apply(&mut self, input: &InputState) {
+    /// raises the event that makes the application read it again. Lines
+    /// with nothing pressed on them read `resting`.
+    pub fn apply(&mut self, input: &InputState, resting: &[u16; 16]) {
         let mut port = PORT_IDLE;
         if input.is_pressed(Button::MenuSet) {
             port &= !PORT_MENU_SET;
@@ -212,24 +240,34 @@ impl PanelLines {
             self.events |= EVENT_PORT;
         }
         self.port = port;
-        let ladder = |buttons: &[(Button, usize)]| {
+        self.adc = *resting;
+        let ladder = |line: usize, buttons: &[(Button, usize)]| {
             buttons
                 .iter()
                 .find(|(button, _)| input.is_pressed(*button))
-                .map_or(RELEASED, |(_, step)| LADDER[*step])
+                .map_or(resting[line], |(_, step)| LADDER[*step])
         };
-        self.adc[10] = ladder(&[
-            (Button::Left, 0),
-            (Button::Down, 1),
-            (Button::Right, 2),
-            (Button::Up, 3),
-        ]);
-        self.adc[11] = ladder(&[
-            (Button::CancelDelete, 0),
-            (Button::Playback, 1),
-            (Button::AfOn, 2),
-        ]);
-        self.adc[6] = ladder(&[(Button::QuickMenu, 0), (Button::Disp, 1), (Button::Lut, 2)]);
+        self.adc[10] = ladder(
+            10,
+            &[
+                (Button::Left, 0),
+                (Button::Down, 1),
+                (Button::Right, 2),
+                (Button::Up, 3),
+            ],
+        );
+        self.adc[11] = ladder(
+            11,
+            &[
+                (Button::CancelDelete, 0),
+                (Button::Playback, 1),
+                (Button::AfOn, 2),
+            ],
+        );
+        self.adc[6] = ladder(
+            6,
+            &[(Button::QuickMenu, 0), (Button::Disp, 1), (Button::Lut, 2)],
+        );
         let (five, seven) = match input.mode_dial {
             ModeDial::Custom1 => (Some(0), None),
             ModeDial::Custom2 => (Some(1), None),
@@ -242,8 +280,8 @@ impl PanelLines {
             ModeDial::ShutterPriority => (None, Some(3)),
             ModeDial::AperturePriority => (None, Some(4)),
         };
-        self.adc[5] = five.map_or(RELEASED, |step| LADDER[step]);
-        self.adc[7] = seven.map_or(RELEASED, |step| LADDER[step]);
+        self.adc[5] = five.map_or(resting[5], |step| LADDER[step]);
+        self.adc[7] = seven.map_or(resting[7], |step| LADDER[step]);
         let battery = super::power::battery_centivolts(input.battery);
         (self.adc[2], self.adc[3]) = super::power::controller_battery_inputs(battery);
     }
@@ -255,9 +293,6 @@ pub type SharedPanelLines = Arc<Mutex<PanelLines>>;
 pub struct SystemController {
     frame: Vec<u8>,
     lines: SharedPanelLines,
-    /// The register file commands 0x45 to 0x48 write and 0x4A reads.
-    registers: [u8; 20],
-    output_port: u8,
     trace: bool,
 }
 
@@ -272,8 +307,6 @@ impl SystemController {
         Self {
             frame: Vec::new(),
             lines,
-            registers: [0; 20],
-            output_port: 0,
             trace: std::env::var_os("HESPERUS_TRACE_SYSCON").is_some(),
         }
     }
@@ -301,6 +334,7 @@ impl SystemController {
                 answer[6] = clock.year.saturating_sub(2000) as u8;
             }
             0x43 => {
+                lines.memory.clock_set = true;
                 lines.clock_mark = lines.now;
                 lines.clock = ClockTime {
                     hour: frame[1],
@@ -313,23 +347,26 @@ impl SystemController {
             }
             0x45 => {
                 // Register index, value, mask.
-                if let Some(register) = self.registers.get_mut(usize::from(frame[1])) {
+                if let Some(register) = lines.memory.registers.get_mut(usize::from(frame[1])) {
                     *register = (*register & !frame[3]) | (frame[2] & frame[3]);
                 }
             }
             // Bulk writes of the same bank, seven bytes at a time; the
             // application's register cache sends them (0x11CC793C0).
             0x46..=0x48 => {
+                let registers = &mut lines.memory.registers;
                 let first = usize::from(command - 0x46) * 7;
-                let count = (self.registers.len() - first).min(7);
-                self.registers[first..first + count].copy_from_slice(&frame[1..=count]);
+                let count = (registers.len() - first).min(7);
+                registers[first..first + count].copy_from_slice(&frame[1..=count]);
             }
-            0x4A => answer[1..21].copy_from_slice(&self.registers),
+            0x4A => answer[1..21].copy_from_slice(&lines.memory.registers),
+            0x4E if frame[1] == 1 => answer[1] = u8::from(lines.memory.clock_set),
             0x4B => {
+                let port = &mut lines.memory.output_port;
                 if frame[1] == 1 {
-                    self.output_port = (self.output_port & !frame[3]) | (frame[2] & frame[3]);
+                    *port = (*port & !frame[3]) | (frame[2] & frame[3]);
                 }
-                answer[1] = self.output_port;
+                answer[1] = *port;
             }
             0x4C if answer.len() == 36 => {
                 for (index, value) in lines.adc.iter().enumerate() {
@@ -355,11 +392,11 @@ impl SystemController {
 
 impl SerialPeer for SystemController {
     fn save_state(&self) -> hesperus_core::StateResult<Vec<u8>> {
-        hesperus_core::save_fields!(self: frame, registers, output_port)
+        hesperus_core::save_fields!(self: frame)
     }
 
     fn load_state(&mut self, state: &[u8]) -> hesperus_core::StateResult<()> {
-        hesperus_core::load_fields!(self, state => frame, registers, output_port)
+        hesperus_core::load_fields!(self, state => frame)
     }
 
     fn receive(&mut self, byte: u8) -> Vec<u8> {
@@ -427,7 +464,7 @@ mod tests {
         let mut input = InputState::default();
         input.apply(InputEvent::Press(Button::Up));
         input.apply(InputEvent::Press(Button::MenuSet));
-        lines.lock().unwrap().apply(&input);
+        lines.lock().unwrap().apply(&input, &DEFAULT_RESTING);
         let pressed = send(&mut syscon, [0x4C, 1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(adc(&pressed, 10), 0x9A0);
         let events = send(&mut syscon, [0x56, 0, 0, 0, 0, 0, 0, 0]);
@@ -435,6 +472,22 @@ mod tests {
         let port = send(&mut syscon, [0x15, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(port[2] & 0x10, 0, "MENU/SET reads low");
         assert_eq!(send(&mut syscon, [0x56, 0, 0, 0, 0, 0, 0, 0])[1], 0);
+    }
+
+    #[test]
+    fn released_lines_rest_where_a_camera_measured_them() {
+        let mut resting = [0x588; 16];
+        resting[10] = 0xFE0;
+        let mut lines = PanelLines::default();
+        let mut input = InputState::default();
+        lines.apply(&input, &resting);
+        assert_eq!(lines.adc[10], 0xFE0);
+        assert_eq!(lines.adc[13], 0x588);
+        assert_eq!(lines.adc[5], LADDER[3], "the mode dial still sets its line");
+        assert_eq!(lines.adc[3], 0xBF7, "and the battery its own");
+        input.apply(InputEvent::Press(Button::Left));
+        lines.apply(&input, &resting);
+        assert_eq!(lines.adc[10], LADDER[0]);
     }
 
     #[test]
@@ -513,6 +566,22 @@ mod tests {
         send(&mut syscon, [0x45, 0x0C, 0xFF, 0x24, 0, 0, 0, 0]);
         let file = send(&mut syscon, [0x4A, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(file[1 + 0x0C], 0x24);
+    }
+
+    #[test]
+    fn the_clock_counts_as_lost_until_it_is_set() {
+        let lines: SharedPanelLines = Arc::default();
+        let mut syscon = SystemController::new(lines.clone());
+        let lost =
+            |syscon: &mut SystemController| send(syscon, [0x4E, 1, 0, 0, 0, 0, 0, 0])[1] & 1 == 0;
+        assert!(lost(&mut syscon), "a blank controller");
+        send(&mut syscon, [0x43, 6, 30, 0, 1, 1, 25, 0]);
+        assert!(!lost(&mut syscon));
+        // The memory outlives the SoC's power.
+        syscon.reset();
+        assert!(!lost(&mut SystemController::new(lines.clone())));
+        lines.lock().unwrap().memory = ControllerMemory::default();
+        assert!(lost(&mut syscon), "the backup battery ran flat");
     }
 
     #[test]

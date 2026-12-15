@@ -53,6 +53,8 @@ pub enum Confidence {
     Official,
     /// Read from the S9's firmware or its service console. Not yet seen on the board.
     Firmware,
+    /// Marking read in photos of DC-S9 main boards.
+    Board,
     /// From reviews, teardowns or firmware research. Needs confirming on hardware.
     Reported,
     /// Not known yet.
@@ -81,15 +83,15 @@ const fn c(
     }
 }
 
-use Confidence::{Firmware, Official, Reported, Unknown};
+use Confidence::{Board, Firmware, Official, Reported, Unknown};
 
 /// Everything that has to be emulated, with what we know about each part.
 pub const COMPONENTS: &[Component] = &[
     c(
         "SoC",
-        "Socionext Milbeaut SC2006, the L2 generation Venus Engine: 4x Cortex-A53, GICv3, 24 MHz generic timer. Linux gets one core. Core clock unknown",
-        Some("SC2006"),
-        Firmware,
+        "Socionext Milbeaut SC2006, the L2 generation Venus Engine: 4x Cortex-A53 at 1 GHz, GICv3, 24 MHz generic timer. Linux gets one core",
+        Some("SC2006B"),
+        Board,
     ),
     c(
         "Accelerators",
@@ -99,15 +101,15 @@ pub const COMPONENTS: &[Component] = &[
     ),
     c(
         "DRAM",
-        "LPDDR4 or LPDDR4X, mapped from 0x4_0000_0000, at least 2.7 GiB in use, four controllers. Size and maker unknown",
-        None,
-        Firmware,
+        "Two Micron MT53E512M32D1ZW, 2 GiB LPDDR4X/LPDDR4 each, 4 GiB mapped from 0x4_0000_0000, four channels on four controllers",
+        Some("MT53E512M32D1ZW-046 WT:B"),
+        Board,
     ),
     c(
         "Boot storage",
-        "Raw NAND on a Cadence controller: 2 KiB pages, 64-byte spare, 128 KiB blocks. Chip unknown",
-        None,
-        Firmware,
+        "Kioxia TC58NYG1S3HBAI6, 2 Gbit SLC NAND, on a Cadence controller: 2 KiB pages, 128 KiB blocks. The chip has 128 spare bytes per page; the service interface reports 64",
+        Some("TC58NYG1S3HBAI6"),
+        Board,
     ),
     c(
         "Image sensor",
@@ -129,9 +131,15 @@ pub const COMPONENTS: &[Component] = &[
     ),
     c(
         "Motion sensor",
-        "Gyro and accelerometer for the stabiliser. The driver's name points to Analog Devices; part unknown",
+        "Gyro and accelerometer for the stabiliser. The driver's name points to Analog Devices, and the accelerometer at I2C 0x53 on channel 0 matches an ADXL345's address and registers; part unknown",
         None,
         Unknown,
+    ),
+    c(
+        "Motor driver",
+        "Renesas R2J30516MLG lens and OIS motor driver with its own H8S MCU. What it drives isn't confirmed; probably the stabiliser",
+        Some("R2J30516MLG"),
+        Board,
     ),
     c(
         "Rear LCD",
@@ -196,9 +204,9 @@ pub const COMPONENTS: &[Component] = &[
     ),
     c(
         "Audio codec",
-        "Probably Cirrus Logic: the firmware calls it CRUS and its registers follow the WM8994 layout. Part unknown",
-        None,
-        Unknown,
+        "Cirrus Logic CS47L35: its register 0 reads 0x6360 over the console. The firmware calls it CRUS",
+        Some("CS47L35"),
+        Firmware,
     ),
     c(
         "Wi-Fi",
@@ -221,15 +229,15 @@ pub const COMPONENTS: &[Component] = &[
     ),
     c(
         "Power management",
-        "PMIC and charger: three ICs on I2C, at 0x66, 0x68 and 0x6B. Parts unknown",
+        "PMIC and charger: three ICs on I2C, at 0x66, 0x68 and 0x6B. The board has an MPS MP8891 quad buck, probably one of them; the others are unknown",
         None,
         Firmware,
     ),
     c(
         "Sub-microcontroller",
-        "Separate MCU on a UART that keeps the real-time clock; its firmware can be updated. Part unknown",
-        None,
-        Firmware,
+        "ST STM32F091VCH6, a Cortex-M0, on a UART. Keeps the real-time clock; its firmware is in the usbcharge partition",
+        Some("STM32F091VCH6"),
+        Board,
     ),
     c(
         "Clock backup",
