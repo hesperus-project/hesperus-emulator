@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Hesperus contributors -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:strokeColor="#FFC9CCD1"
+        android:strokeWidth="2.24"
+        android:strokeLineCap="round"
+        android:pathData="M43.92,23.76 L43.92,35.52 M43.92,84.24 L43.92,72.48 M23.76,43.92 L35.52,43.92 M84.24,43.92 L72.48,43.92 M54,23.76 L54,35.52 M54,84.24 L54,72.48 M23.76,54 L35.52,54 M84.24,54 L72.48,54 M64.08,23.76 L64.08,35.52 M64.08,84.24 L64.08,72.48 M23.76,64.08 L35.52,64.08 M84.24,64.08 L72.48,64.08" />
+    <path
+        android:fillColor="#FF4F5257"
+        android:strokeColor="#FFC9CCD1"
+        android:strokeWidth="2.24"
+        android:pathData="M35.52,31.6 H72.48 A3.92,3.92 0 0 1 76.4,35.52 V72.48 A3.92,3.92 0 0 1 72.48,76.4 H35.52 A3.92,3.92 0 0 1 31.6,72.48 V35.52 A3.92,3.92 0 0 1 35.52,31.6 Z" />
+    <path android:pathData="M40.67,54 A13.33,13.33 0 1 1 67.33,54 A13.33,13.33 0 1 1 40.67,54 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="54" android:gradientRadius="13.33">
+                <item android:offset="0" android:color="#E6FFF4D6" />
+                <item android:offset="0.35" android:color="#59FFD98A" />
+                <item android:offset="1" android:color="#00FFD98A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFF8E7"
+        android:pathData="M54,42.24 Q55.65,52.35 63.17,54 Q55.65,55.65 54,65.76 Q52.35,55.65 44.83,54 Q52.35,52.35 54,42.24 Z" />
+</vector>

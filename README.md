@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" alt="Hesperus Emulator logo: the evening star seen through a nine-blade lens aperture" width="160">
+<img src="docs/images/logo.svg" alt="Hesperus Emulator logo: the evening star on a processor chip" width="160">
 
 # Hesperus Emulator
 
@@ -157,7 +157,7 @@ The [roadmap](docs/roadmap.md) lists the open work. Readable photos of the S9's 
 | `crates/hesperus-s9` | The DC-S9: spec, controls, GIC, UARTs, boot loading, machine wiring, private folder inventory |
 | `crates/hesperus-cli` | The `hesperus` command-line tool |
 | `crates/hesperus-gui` | The `hesperus-gui` desktop frontend |
-| `packaging/` | The release packages: the script, the macOS app bundle and the third-party licence list. A `v*` tag builds them |
+| `packaging/` | The release packages: the script, the macOS app bundle and the third-party licence list. A `v*` tag builds them. `packaging/android` has the Android launcher icons |
 | `docs/` | [Architecture](docs/architecture.md), hardware and firmware notes, roadmap, legal rules |
 
 ## Licence

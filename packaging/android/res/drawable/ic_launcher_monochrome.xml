@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Hesperus contributors -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M46.61,31.82 L46.61,40.45 M46.61,76.18 L46.61,67.55 M31.82,46.61 L40.45,46.61 M76.18,46.61 L67.55,46.61 M54,31.82 L54,40.45 M54,76.18 L54,67.55 M31.82,54 L40.45,54 M76.18,54 L67.55,54 M61.39,31.82 L61.39,40.45 M61.39,76.18 L61.39,67.55 M31.82,61.39 L40.45,61.39 M76.18,61.39 L67.55,61.39" />
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M40.45,37.57 H67.55 A2.88,2.88 0 0 1 70.43,40.45 V67.55 A2.88,2.88 0 0 1 67.55,70.43 H40.45 A2.88,2.88 0 0 1 37.57,67.55 V40.45 A2.88,2.88 0 0 1 40.45,37.57 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,45.38 Q55.21,52.79 60.73,54 Q55.21,55.21 54,62.62 Q52.79,55.21 47.27,54 Q52.79,52.79 54,45.38 Z" />
+</vector>
